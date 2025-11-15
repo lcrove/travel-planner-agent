@@ -1,0 +1,69 @@
+{
+  "$comment": "外部能力提供方。type: stdio | http | flyai-cli。字符串中的 ${VAR} 从环境变量读取; requiredEnv 缺失时自动跳过该服务。工具最终命名为 <id>__<原工具名>。rateLimit 为该 provider 所有工具共享的并发/频率限制, 限流类错误 (429 / QPS 超限) 自动指数退避重试; toolTimeoutMs 为单次调用总超时 (含排队与重试)。",
+  "providers": {
+    "amap": {
+      "type": "http",
+      "description": "高德地图: POI 搜索、地理编码、天气、路线规划、距离测量",
+      "url": "https://mcp.amap.com/mcp?key=${AMAP_MAPS_API_KEY}",
+      "requiredEnv": [
+        "AMAP_MAPS_API_KEY"
+      ],
+      "rateLimit": {
+        "maxConcurrency": 1,
+        "minIntervalMs": 400,
+        "maxRetries": 3
+      },
+      "toolTimeoutMs": 30000,
+      "enabled": true,
+      "maxResultChars": 3000
+    },
+    "amap_local": {
+      "type": "stdio",
+      "description": "高德地图 (本地 stdio 版, 官方 @amap/amap-maps-mcp-server)。与 amap 二选一",
+      "package": "@amap/amap-maps-mcp-server",
+      "env": {
+        "AMAP_MAPS_API_KEY": "${AMAP_MAPS_API_KEY}"
+      },
+      "requiredEnv": [
+        "AMAP_MAPS_API_KEY"
+      ],
+      "toolPrefix": "amap",
+      "rateLimit": {
+        "maxConcurrency": 1,
+        "minIntervalMs": 400,
+        "maxRetries": 3
+      },
+      "toolTimeoutMs": 30000,
+      "enabled": false,
+      "maxResultChars": 3000
+    },
+    "rail12306": {
+      "type": "stdio",
+      "description": "12306: 车站代码、余票、中转、经停站 (社区 12306-mcp, 无需 key)",
+      "package": "12306-mcp",
+      "rateLimit": {
+        "maxConcurrency": 2,
+        "minIntervalMs": 200,
+        "maxRetries": 2
+      },
+      "toolTimeoutMs": 45000,
+      "enabled": true,
+      "maxResultChars": 3000
+    },
+    "fliggy": {
+      "type": "flyai-cli",
+      "description": "飞猪 FlyAI: 机票、火车票、酒店、景点、语义搜索 (官方 @fly-ai/flyai-cli, 无需 key)",
+      "rateLimit": {
+        "maxConcurrency": 2,
+        "minIntervalMs": 300,
+        "maxRetries": 3
+      },
+      "toolTimeoutMs": 60000,
+      "enabled": true,
+      "maxResultChars": 5000
+    }
+  },
+  "maxResultChars": 8000,
+  "connectTimeoutMs": 20000,
+  "toolTimeoutMs": 60000
+}
