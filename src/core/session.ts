@@ -1,0 +1,92 @@
+/**
+ * 会话持久化: 把编排者的对话记录 (agent.state.messages) 与共享黑板 (TripState) 存为 JSON。
+ * 子 agent 每次委派都是临时上下文, 其产出已写入黑板, 因此无需单独保存。
+ *
+ * 文件: sessions/<id>.json   (id = 时间戳 + 随机后缀, 按字典序即时间序)
+ */
+import { randomBytes } from "node:crypto";
+import { mkdir, readdir, readFile, rename, rm, writeFile } from "node:fs/promises";
+import { join, resolve } from "node:path";
+import type { AgentMessage } from "@mariozechner/pi-agent-core";
+import type { TripStateJSON } from "./trip-state.js";
+
+export const SESSION_VERSION = 1;
+
+export interface SessionSnapshot {
+	version: number;
+	id: string;
+	title: string;
+	createdAt: number;
+	updatedAt: number;
+	model: { provider: string; id: string };
+	messages: AgentMessage[];
+	trip: TripStateJSON;
+}
+
+export interface SessionInfo {
+	id: string;
+	title: string;
+	updatedAt: number;
+	turns: number;
+}
+
+export function newSessionId(): string {
+	const ts = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14); // yyyyMMddHHmmss
+	return `${ts}-${randomBytes(3).toString("hex")}`;
+}
+
+export class SessionStore {
+	readonly dir: string;
+
+	constructor(dir = resolve(process.cwd(), "sessions")) {
+		this.dir = dir;
+	}
+
+	private file(id: string) {
+		if (!/^[\w-]+$/.test(id)) throw new Error(`非法会话 id: ${id}`);
+		return join(this.dir, `${id}.json`);
+	}
+
+	/** 原子写入: 先写临时文件再 rename, 避免中途崩溃损坏会话 */
+	async save(snapshot: SessionSnapshot): Promise<void> {
+		await mkdir(this.dir, { recursive: true });
+		const target = this.file(snapshot.id);
+		const tmp = `${target}.tmp`;
+		await writeFile(tmp, JSON.stringify(snapshot), "utf-8");
+		await rename(tmp, target);
+	}
+
+	async load(id: string): Promise<SessionSnapshot> {
+		const raw = JSON.parse(await readFile(this.file(id), "utf-8")) as SessionSnapshot;
+		if (raw.version !== SESSION_VERSION) throw new Error(`不支持的会话版本: ${raw.version}`);
+		return raw;
+	}
+
+	async list(): Promise<SessionInfo[]> {
+		let files: string[];
+		try {
+			files = (await readdir(this.dir)).filter((f) => f.endsWith(".json"));
+		} catch {
+			return [];
+		}
+		const infos = await Promise.all(
+			files.map(async (f) => {
+				try {
+					const s = await this.load(f.slice(0, -5));
+					return { id: s.id, title: s.title, updatedAt: s.updatedAt, turns: s.messages.filter((m) => m.role === "user").length };
+				} catch {
+					return undefined;
+				}
+			}),
+		);
+		return infos.filter((x): x is SessionInfo => !!x).sort((a, b) => b.updatedAt - a.updatedAt);
+	}
+
+	async latest(): Promise<SessionInfo | undefined> {
+		return (await this.list())[0];
+	}
+
+	async remove(id: string) {
+		await rm(this.file(id), { force: true });
+	}
+}
