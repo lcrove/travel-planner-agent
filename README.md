@@ -1,0 +1,231 @@
+# 旅游规划 Multi-Agent
+
+> 对话式旅行规划助手：把“下周末去杭州玩三天”变成一份带交通、住宿、逐日时间线和预算的行程。
+
+旅游规划 Multi-Agent 是一个基于 [pi-agent-core](https://github.com/badlogic/pi-mono) 与 [LangGraph](https://github.com/langchain-ai/langgraphjs) 的旅行规划应用。总调度 agent 通过对话理解需求，交通、目的地、行程、预算、评审等专家协作检索真实数据并排出行程；支持 CLI 与 Web 界面，可接入飞猪、12306、高德地图等外部服务。
+
+> 项目状态：v1，仍在持续迭代。
+
+## 功能特性
+
+- **对话式需求收集**：从自然语言中提取出发地、日期、人数、预算、偏好与活动；信息缺失或属于推测时先向用户确认，日期由代码换算，避免模型擅自补全。
+- **两种规划流水线**：
+  - `batch`（默认）：先并行检索交通、候选景点和酒店，再由代码确定性排程，3 天行程的关键路径只有 4 次 LLM 调用。
+  - `step`：逐站规划，每个景点由专家选点并计算通行，更灵活但更慢。
+- **真实数据源**：飞猪 FlyAI（机票 / 火车票 / 酒店 / 景点）、12306 余票、高德地图（POI / 路线 / 距离 / 天气）、Open-Meteo 天气、Bing 搜索。
+- **代码兜底的确定性排程**：最近邻选点、开放时间与闭馆日、饭点窗口、真实通行校验、逐笔预算记账；模型只负责挑选与标注。
+- **异步行程评审**：每排完一天或一段后检查时间、动线、节奏和预算，只写告警，不阻塞主流程。
+- **Web UI**：SSE 实时展示各 agent 进度，内嵌高德地图实时绘制路线，支持行程版本对比、共享黑板与步骤日志。
+- **会话持久化**：自动保存、恢复与中断续跑。
+- **离线可跑**：mock 模式无需任何 API Key 即可跑通完整流程；固定随机种子可复现同一次规划。
+
+## 效果
+
+同一 3 天查询（上海 → 杭州）的实测参考：
+
+| 流水线 | 耗时 | 景点数 |
+|---|---:|---:|
+| `batch`（默认） | 62–69s | 8–10 |
+| `step`（balanced） | 约 510s | 9 |
+
+耗时随模型、网络与外部服务状态波动。同一 3 天查询的 token 消耗约 **50–63k（均值约 57k）**，相比初版约 110k 降低约 48%，明细可用 `npm run tokens` 查看；优化过程见 [docs/optimization-log.md](docs/optimization-log.md)。
+
+## 快速开始
+
+### 环境要求
+
+- Node.js >= 20
+- 可选：高德 Web 服务 Key（路线、距离、天气）；使用 Web UI 地图时另需「Web端(JS API)」Key 与安全密钥
+- 飞猪 FlyAI、12306、Open-Meteo 无需 Key
+
+### 安装
+
+```bash
+git clone git@github.com:lcrove/travel-planner-agent.git
+cd travel-planner-agent
+npm install
+cp .env.example .env   # Windows: copy .env.example .env
+```
+
+### 配置
+
+编辑 `.env`，至少配置一个模型提供方：
+
+| 变量 | 说明 |
+|---|---|
+| `LLM_PROVIDER` + `LLM_MODEL` | 使用 pi-ai 内置 provider，默认 `anthropic` / `claude-sonnet-4-6`；需配置对应 Key，如 `ANTHROPIC_API_KEY`、`DEEPSEEK_API_KEY` |
+| `LLM_BASE_URL` + `LLM_API_KEY` + `LLM_MODEL` | 使用任意 OpenAI 兼容接口（通义千问、Kimi、DeepSeek、本地 vLLM 等），优先级高于内置 provider |
+| `AMAP_MAPS_API_KEY` | 高德 Web 服务 Key，用于 POI、路线与天气 |
+| `AMAP_JS_KEY` + `AMAP_SECURITY_KEY` | 高德 JS API Key，仅 Web UI 地图需要 |
+| `WEB_PORT` | Web UI 端口，默认 `5180` |
+
+完整配置项（规划档位、随机噪声、思考模式、超时等）见 [`.env.example`](.env.example) 与 [docs/architecture.md](docs/architecture.md)。
+
+### 运行
+
+```bash
+npm run mock     # 离线演示：无需 Key，用脚本化假模型跑通全流程
+npm start        # CLI，使用真实模型
+npm run web      # Web UI: http://127.0.0.1:5180
+npm run web:mock # 离线 Web 演示
+```
+
+未配置高德 Key 时相关工具会自动跳过，规划仍可运行，但通行时间等数据会降级为估算。
+
+## 使用
+
+### CLI
+
+启动后可多轮对话，例如：
+
+```text
+你: 下周五从上海去杭州玩三天，两个人，预算 5000，喜欢人文和自然
+```
+
+常用命令：
+
+| 命令 | 说明 |
+|---|---|
+| `/state` | 查看共享黑板 |
+| `/tools` | 查看当前可用工具 |
+| `/sessions` | 列出历史会话 |
+| `/load <序号\|id>` | 加载会话 |
+| `/new` | 新建会话 |
+| `/exit` | 退出 |
+
+启动参数：`npm start -- --resume` 恢复最近会话，`npm start -- --session <id>` 恢复指定会话。
+
+### Web UI
+
+```bash
+npm run web       # 真实模型
+npm run web:mock  # 离线演示
+```
+
+页面分三栏：
+
+- **对话**：发送需求，总调度的回复流式显示。
+- **规划过程**：每个 agent 一张卡片，实时展示运行状态、耗时和每次工具调用。
+- **地图与结果**：内嵌高德地图实时绘制路线；按天对比行程版本（新增 / 删除地点、里程与耗时变化）；共享状态与步骤日志分标签展示。
+
+顶栏支持切换会话、新建会话和中止当前规划。
+
+## 架构
+
+```text
+            用户 (CLI / Web)
+               │
+     ┌─────────▼──────────┐   update_trip_request / read_trip_state
+     │  TravelOrchestrator │──────────────────────┐
+     │   (pi Agent)        │                      ▼
+     └─────────┬──────────┘              ┌──────────────┐
+               │ plan_step (逐步推进)     │  TripState   │  共享黑板
+     ┌─────────▼──────────┐              │  request +   │
+     │  RoutePlanner       │ 固定顺序派发 │  plan +      │
+     │  (LangGraph 图)      │─────────────→│  sections    │
+     └─────────┬──────────┘              └──────▲───────┘
+               │ batch: 研究(并行) → 每天一步 → 收尾
+     ┌─────────┼───────────┬────────┐           │
+     ▼         ▼           ▼        ▼           │
+ transport destination  代码排程   budget    review (异步, 每天一次)
+ (并行)    (候选池/酒店) (直连高德)              │
+ (子 agent 每次新建一个 pi Agent, submit_result 写黑板) ┘
+```
+
+- **Orchestrator**：负责对话与需求确认，反复调用 `plan_step` 推进规划，直到完成。
+- **RoutePlanner**：用 LangGraph `StateGraph` 固定规划顺序，每个 `plan_step` 只推进一个原子步骤。
+- **专家子 agent**：交通、目的地、行程、预算、评审各自拥有 system prompt、工具和结构化输出 schema。
+- **TripState**：共享黑板，保存需求、增量路线、各分区结果与评审，随会话落盘。
+
+更详细的节点流程、外部能力接入、运行限制与性能优化见 **[docs/architecture.md](docs/architecture.md)**。
+
+## 外部服务
+
+| 服务 | 接入方式 | Key |
+|---|---|---|
+| 飞猪 FlyAI | 官方 CLI `@fly-ai/flyai-cli`（机票 / 火车票 / 酒店 / 景点 / 语义搜索） | 无需 |
+| 12306 | 社区 MCP `12306-mcp`（余票、中转、站码） | 无需 |
+| 高德地图 | 官方托管 MCP 或本地 stdio（POI、路线、距离、天气） | `AMAP_MAPS_API_KEY` |
+| Open-Meteo | HTTP（近期预报与历史同期气候） | 无需 |
+| Bing | 进程内网页搜索，用于活动日期等 | 无需 |
+
+服务配置集中在 [`mcp.config.json`](mcp.config.json)。某个服务连接失败时只会告警并自动移除对应工具，不影响其他能力。新增 MCP 服务：在配置里加一项，再把工具模式加到对应专家的 `toolPatterns`。
+
+## 配置
+
+### 规划档位
+
+`TRAVEL_PLAN_PROFILE=fast|balanced|quality`（默认 `balanced`）：
+
+| 档位 | 目的地查询预算 | 每天站点上限 | 参考耗时 |
+|---|---:|---:|---|
+| `fast` | 5 | 4 | 约 396s / 4 景点 |
+| `balanced` | 7 | 5 | 约 510s / 9 景点 |
+| `quality` | 9 | 6 | 更慢 |
+
+> 上表耗时是 `step` 模式数据；`batch` 模式整体快约 80%。
+
+- `TRAVEL_PLAN_MODE=batch|step`：选择流水线，默认 `batch`；已开始的会话沿用创建时的模式。
+- `TRAVEL_TRANSPORT_LOOKUP=1`：交通列表模式（默认）。代码先并行查飞猪车次/航班和 12306 余票，LLM 只从列表挑选；设为 `0` 回退到带工具的交通 agent。代码查不到足够选项时也会自动回退。
+- `TRAVEL_PLAN_NOISE=0~1`：景点选取噪声，默认 `0.3`，`0` 为完全确定。
+- `TRAVEL_PLAN_SEED=<seed>`：固定种子复现某次规划（种子记录在会话 `plan.seed`）。
+
+### 模型思考
+
+部分模型默认开启深度思考，会显著增加延迟。本项目默认关闭，并按 `LLM_BASE_URL` 自动识别参数格式。可用 `LLM_THINKING`（总调度）或 `SUBAGENT_THINKING`（专家）开启，取值为 `off|minimal|low|medium|high`；也可用 `SUBAGENT_THINKING_<ID>` 逐个专家覆盖（如 `SUBAGENT_THINKING_TRANSPORT=low`）。实测开启思考未提升行程评分、延迟增加约 1–2 倍，因此默认保持关闭；格式识别不对时用 `LLM_THINKING_FORMAT` 手动指定。
+
+## 项目结构
+
+```text
+src/
+  index.ts          CLI 入口
+  config.ts         模型与运行参数
+  core/             编排、LangGraph 路线图、代码排程、交通列表检索、共享状态、会话
+  agents/           专家注册表
+  prompts/          提示词模板 (Markdown)
+  integrations/     MCP / 飞猪接入、限流与结果裁剪
+  tools/            本地确定性工具、天气、搜索
+  web/              Web 服务 (SSE + REST + 地图代理)
+  scripts/          自检、e2e、评测、耗时统计
+web/                前端 (原生 HTML/JS，无构建步骤)
+tests/              单元测试
+mcp.config.json     外部服务配置
+```
+
+## 开发与测试
+
+```bash
+npm run typecheck                            # 类型检查
+npm test                                     # 单元测试
+npm run mock                                 # 离线跑通完整流程
+npm run tools -- --call                      # 检查外部服务连通性并冒烟调用
+npm run e2e                                  # 真实模型端到端测试
+npm run e2e -- --timeout 600 --query "..."   # 自定义时长和请求
+npm run eval -- output/e2e-batch-run*.log    # 行程质量评分
+npm run stats -- output/e2e-batch-run*.log   # 分环节耗时统计
+npm run tokens -- sessions/<id>.json         # 按 agent 统计 token 消耗
+```
+
+`npm run e2e` 的报告包含整体结果、各 agent 耗时与工具调用、schema 校验、预算核算和问题清单，写到 `output/e2e-report-*.md`。
+
+## 文档
+
+- [docs/architecture.md](docs/architecture.md) — 架构、外部能力、运行限制与实现细节
+- [docs/optimization-log.md](docs/optimization-log.md) — 性能优化记录
+- [docs/evaluation.md](docs/evaluation.md) — 行程质量评测方法
+- [docs/competitive-analysis.md](docs/competitive-analysis.md) — 同类项目对比
+- [CHANGELOG.md](CHANGELOG.md) — 变更记录
+
+## 路线图
+
+- [ ] 按角色分配模型（编排者用强模型，检索类专家用便宜模型）
+- [ ] 更多外部数据源与部署方式
+
+## 参与贡献
+
+欢迎通过 Issue 或 Pull Request 反馈问题与建议。
+
+## 致谢
+
+- [pi-mono / pi-agent-core](https://github.com/badlogic/pi-mono)
+- [LangGraph.js](https://github.com/langchain-ai/langgraphjs)
