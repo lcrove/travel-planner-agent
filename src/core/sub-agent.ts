@@ -82,7 +82,8 @@ export async function runSubAgent(
 	const submitTool = defineTool({
 		name: "submit_result",
 		label: "提交结果",
-		description: "完成任务后调用, 提交给编排者的最终结果。data 必须严格符合 schema。调用成功后本次任务结束。",
+		description:
+			"完成任务后调用, 提交给编排者的最终结果。summary 只写要点 (不超过 300 字); data 必须是符合 schema 的对象 (不要只传数组/字符串)。调用成功后本次任务结束。",
 		parameters: Type.Object({
 			summary: Type.String({ description: "面向用户的中文结论摘要 (Markdown)" }),
 			data: dataSchema,

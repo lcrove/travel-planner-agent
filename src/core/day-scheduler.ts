@@ -135,8 +135,10 @@ export interface PickedStop {
 	estEnd: string;
 }
 
-/** 优先级加分 (分钟): 通行估算按高德实测标定后变长, must 需要约 60 分钟加分才能稳定胜过附近的普通景点 */
-const PRIORITY_BONUS: Record<Attraction["priority"], number> = { must: 60, recommended: 15, optional: 0 };
+/** 优先级加分 (分钟): must 仅为兼容旧会话保留, 与 recommended 同权; 真正的偏好来自用户自定义景点 */
+const PRIORITY_BONUS: Record<Attraction["priority"], number> = { must: 15, recommended: 15, optional: 0 };
+/** 用户自定义想去景点的软优先级: 高于 recommended, 但不强制 (排不下时仍可被替代) */
+const CUSTOM_BONUS = 45;
 /** 噪声=1 时的最大打分抖动 (分钟); 0.3 默认噪声约 ±9 分钟, 足以改变相近景点的先后/分天 */
 export const NOISE_MINUTES = 30;
 
@@ -153,8 +155,12 @@ export function pickDayStops(
 	candidates: Attraction[],
 	slot: DaySlot,
 	scheduled: Iterable<string> = [],
-	/** 打分噪声: noise∈[0,1], 每个候选每轮抖动 ±noise×NOISE_MINUTES 分钟 (must 加分 60, 噪声默认不会压过必去景点) */
+	/** 打分噪声: noise∈[0,1], 每个候选每轮抖动 ±noise×NOISE_MINUTES 分钟 */
 	random?: { rng: Rng; noise: number },
+	/** 用户自定义想去景点 (名称匹配按包含关系), 只加软优先级, 不强制 */
+	preferred?: ReadonlySet<string>,
+	/** 精确替换时强制优先选中的景点 (仍受开放/截止/回程约束) */
+	forced?: ReadonlySet<string>,
 ): PickedStop[] {
 	const taken = new Set(scheduled);
 	const isTaken = (name: string) => [...taken].some((t) => t.includes(name) || name.includes(t));
@@ -195,7 +201,9 @@ export function pickDayStops(
 			if (hours && minutesOf(end) > minutesOf(hours[1])) continue;
 			const wait = Math.max(0, minutesOf(arrive) - minutesOf(addMinutes(depart, leg.minutes)));
 			const noise = random && random.noise > 0 ? (random.rng() * 2 - 1) * random.noise * NOISE_MINUTES : 0;
-			const score = leg.minutes + wait - PRIORITY_BONUS[a.priority] + noise;
+			const isPreferred = preferred && [...preferred].some((p) => p.includes(a.name) || a.name.includes(p));
+			const isForced = forced && [...forced].some((p) => p.includes(a.name) || a.name.includes(p));
+			const score = leg.minutes + wait - PRIORITY_BONUS[a.priority] + noise - (isPreferred ? CUSTOM_BONUS : 0) - (isForced ? 100_000 : 0);
 			if (!best || score < best.score) best = { a, score, arrive, end, lunch, dinner };
 		}
 		if (!best) break;
@@ -288,6 +296,64 @@ export function parseAmapGeo(text: string): string | undefined {
 /** amap__maps_text_search → 第一个 POI 的 id (用于 search_detail 取坐标) */
 export function parseAmapFirstPoiId(text: string): string | undefined {
 	return text.match(/"pois"\s*:\s*\[\s*\{\s*"id"\s*:\s*"([^"]+)"/)?.[1];
+}
+
+/** amap__maps_around_search / text_search → POI 列表 (优先解析 JSON, 失败时退回正则) */
+export function parseAmapPois(text: string): { name: string; location?: string; address?: string; id?: string }[] {
+	const out: { name: string; location?: string; address?: string; id?: string }[] = [];
+	try {
+		const obj = JSON.parse(text) as Record<string, unknown>;
+		const list =
+			(obj.pois as unknown[]) ??
+			((obj.data as Record<string, unknown> | undefined)?.pois as unknown[]) ??
+			((obj.result as Record<string, unknown> | undefined)?.pois as unknown[]) ??
+			((obj.data as Record<string, unknown> | undefined)?.poiList as unknown[]) ??
+			[];
+		if (Array.isArray(list)) {
+			for (const raw of list) {
+				const p = raw as { name?: unknown; location?: unknown; address?: unknown; id?: unknown };
+				if (typeof p.name === "string") {
+					out.push({
+						name: p.name,
+						location: typeof p.location === "string" ? p.location : undefined,
+						address: typeof p.address === "string" ? p.address : undefined,
+						id: typeof p.id === "string" ? p.id : undefined,
+					});
+				}
+			}
+		}
+	} catch {
+		/* fall through */
+	}
+	if (out.length) return out;
+	const re = /\{[^{}]*?"name"\s*:\s*"([^"]+)"[^{}]*?\}/g;
+	for (const m of text.matchAll(re)) {
+		const block = m[0];
+		out.push({
+			name: m[1]!,
+			location: parseAmapGeo(block),
+			address: block.match(/"address"\s*:\s*"([^"]+)"/)?.[1],
+			id: block.match(/"id"\s*:\s*"([^"]+)"/)?.[1],
+		});
+	}
+	return out;
+}
+
+/** amap__maps_search_detail → 单个 POI (JSON 或文本) */
+export function parseAmapPoiDetail(text: string): { name: string; location?: string; address?: string } | undefined {
+	try {
+		const o = JSON.parse(text) as { name?: unknown; location?: unknown; address?: unknown };
+		if (typeof o.name === "string") {
+			return {
+				name: o.name,
+				location: typeof o.location === "string" ? o.location : undefined,
+				address: typeof o.address === "string" ? o.address : undefined,
+			};
+		}
+	} catch {
+		/* fall through */
+	}
+	return parseAmapFirstPoi(text);
 }
 
 /** amap__maps_around_search / text_search → 第一个 POI 名 (+坐标, 如果有) */

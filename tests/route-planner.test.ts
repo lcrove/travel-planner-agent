@@ -13,7 +13,7 @@ import {
 	type PlanStepGraphStateT,
 } from "../src/core/route-planner.js";
 import { TripState } from "../src/core/trip-state.js";
-import type { LegData } from "../src/core/schemas.js";
+import type { Attraction, LegData } from "../src/core/schemas.js";
 
 function buildState(): TripState {
 	const s = new TripState();
@@ -32,8 +32,8 @@ function buildState(): TripState {
 	});
 	s.write("destination", "destination", "目的地", {
 		attractions: [
-			{ name: "西湖", suggestedHours: 2, ticketPrice: 0, priority: "must" },
-			{ name: "收费景点", suggestedHours: 2, ticketPrice: 50, priority: "must" },
+			{ name: "西湖", suggestedHours: 2, ticketPrice: 0, priority: "recommended" },
+			{ name: "收费景点", suggestedHours: 2, ticketPrice: 50, priority: "recommended" },
 		],
 		foods: [],
 		weather: { source: "knowledge", summary: "晴" },
@@ -163,6 +163,19 @@ test("最终方案由代码生成, 含交通/住宿/时间线/预算", () => {
 	assert.match(md, /车次\/航班\/酒店价格为查询时数据/);
 });
 
+test("同片区备选: 完成后列出未安排的同片区候选", () => {
+	const s = buildState();
+	const candidates: Attraction[] = [
+		{ name: "收费景点", location: "120.160,30.250", suggestedHours: 2, ticketPrice: 50, priority: "recommended" },
+		{ name: "备选A", location: "120.161,30.251", suggestedHours: 2, ticketPrice: 0, priority: "recommended" },
+		{ name: "备选B", location: "120.162,30.249", suggestedHours: 2, ticketPrice: 0, priority: "optional" },
+	];
+	s.plan!.candidates = candidates;
+	const md = s.renderFinalPlan();
+	assert.match(md, /同片区备选景点/);
+	assert.match(md, /备选A/);
+});
+
 test("子 agent 运行日志持久化并在 fromJSON 恢复", () => {
 	const s = buildState();
 	s.logAgentRun({
@@ -227,7 +240,7 @@ test("LangGraph 路由: 活动优先 > 日终 > 选下一站; 选站/通行可�
 	assert.equal(routeAfterSelectDay(s({})), PLAN_NODES.pickStop);
 	assert.equal(routeAfterSelectDay(s({ result: { done: false, phase: "finalize", next: "" } })), END);
 	assert.equal(routeAfterPickStop(s({ endNote: "今天结束" })), PLAN_NODES.dayEnd);
-	assert.equal(routeAfterPickStop(s({ attraction: { name: "西湖", suggestedHours: 2, priority: "must" } })), PLAN_NODES.stopLeg);
+	assert.equal(routeAfterPickStop(s({ attraction: { name: "西湖", suggestedHours: 2, priority: "recommended" } })), PLAN_NODES.stopLeg);
 	assert.equal(routeAfterStopLeg(s({ result: { done: false, phase: "day", next: "" } })), END);
 	assert.equal(routeAfterStopLeg(s({ endNote: "过晚" })), PLAN_NODES.dayEnd);
 });

@@ -25,6 +25,22 @@ test("地址提取 区/县", () => {
 	assert.equal(districtOf(undefined), undefined);
 });
 
+test("自定义锚点: 以指定景点为片区中心, 剩余景点退回原聚类", () => {
+	const pois: GeoPoint[] = [
+		{ name: "想去A", location: "120.150,30.250" },
+		{ name: "附近B", location: "120.151,30.250" },
+		{ name: "远C", location: "120.300,30.300" },
+		{ name: "远D", location: "120.301,30.300" },
+	];
+	const g = summarizeGeo(pois, { anchors: ["想去A"] });
+	const anchored = g.areas.find((a) => a.anchor === "想去A");
+	assert.ok(anchored, "应生成自定义锚点片区");
+	assert.deepEqual(new Set(anchored!.members), new Set(["想去A", "附近B"]));
+	assert.ok(!anchored!.members.includes("远C"));
+	assert.ok(g.areas.some((a) => !a.anchor && a.members.includes("远C")), "剩余景点应退回原聚类");
+	assert.equal(g.areaOf.get("附近B"), anchored!.id);
+});
+
 test("全链接聚类: 片区内任意两点 ≤ 阈值, 不会连成一串", () => {
 	// 一串间隔 1km 的点: 单链接会全部连成一片, 全链接按 3km 直径切开
 	const chain = Array.from({ length: 8 }, (_, i) => ({ name: `P${i}`, location: `${(120 + i * 0.0104).toFixed(4)},30.25` }));

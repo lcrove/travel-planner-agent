@@ -8,6 +8,8 @@ import {
 	parseAmapFirstPoi,
 	parseAmapFirstPoiId,
 	parseAmapGeo,
+	parseAmapPois,
+	parseAmapPoiDetail,
 	parseAmapRoute,
 	parseOpenHours,
 	pickDayStops,
@@ -41,6 +43,25 @@ test("距离与通行估算: 近距离步行, 远距离公交并计票价", () =
 	assert.equal(haversineKm(undefined, "1,2"), undefined);
 });
 
+test("高德周边搜索: 解析 POI 列表", () => {
+	const pois = parseAmapPois(
+		'{"pois":[{"name":"附近景点A","location":"120.150,30.250"},{"name":"附近景点B","location":"120.151,30.251"}]}',
+	);
+	assert.deepEqual(
+		pois.map((p) => [p.name, p.location]),
+		[
+			["附近景点A", "120.150,30.250"],
+			["附近景点B", "120.151,30.251"],
+		],
+	);
+	assert.deepEqual(parseAmapPois("bad"), []);
+	assert.deepEqual(parseAmapPoiDetail('{"name":"灵隐景区","location":"120.100804,30.240882","address":"灵隐路"}'), {
+		name: "灵隐景区",
+		location: "120.100804,30.240882",
+		address: "灵隐路",
+	});
+});
+
 test("选点: 最近邻成链, 不跨城来回", () => {
 	const near = A("近景点", "120.165,30.250");
 	const mid = A("中景点", "120.180,30.250");
@@ -59,12 +80,12 @@ test("选点: 闭馆日/已安排/截止时间都会排除", () => {
 	assert.ok(isClosedOn(museum, "周一"));
 });
 
-test("选点: must 优先于稍近的 optional; 不超过当天上限", () => {
+test("选点: 用户自定义想去景点优先于稍近的 optional; 不超过当天上限", () => {
 	const opt = A("随便看看", "120.161,30.250", { priority: "optional" });
-	const must = A("必去", "120.175,30.250", { priority: "must" });
-	const picked = pickDayStops([opt, must], { ...slot, maxStops: 1 });
+	const wanted = A("想去", "120.175,30.250", { priority: "recommended" });
+	const picked = pickDayStops([opt, wanted], { ...slot, maxStops: 1 }, [], undefined, new Set(["想去"]));
 	assert.equal(picked.length, 1);
-	assert.equal(picked[0]!.attraction.name, "必去");
+	assert.equal(picked[0]!.attraction.name, "想去");
 });
 
 test("选点: 开放时间未到会等待; 跨午饭预留用餐", () => {

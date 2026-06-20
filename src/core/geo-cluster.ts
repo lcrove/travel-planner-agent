@@ -18,8 +18,10 @@ export interface GeoPoint {
 }
 
 export interface GeoArea {
-	/** A, B, C ... (按成员数从多到少) */
+	/** A, B, C ... (自定义景点片区优先, 其余按成员数从多到少) */
 	id: string;
+	/** 该片区以哪个用户想去景点为锚点 */
+	anchor?: string;
 	/** 例如 "上城区"; 地址不足时为空 */
 	district?: string;
 	members: string[];
@@ -91,7 +93,7 @@ export function clusterByDistance(points: { name: string; location: string }[], 
 	return clusters.map((c) => c.map((i) => points[i]!.name));
 }
 
-export function summarizeGeo(pois: GeoPoint[], opts: { maxDiameterKm?: number; outlierKm?: number } = {}): GeoSummary {
+export function summarizeGeo(pois: GeoPoint[], opts: { maxDiameterKm?: number; outlierKm?: number; anchors?: string[] } = {}): GeoSummary {
 	const maxDiameterKm = opts.maxDiameterKm ?? 3;
 	const outlierKm = opts.outlierKm ?? 12;
 	const located = pois.filter((p): p is GeoPoint & { location: string } => !!p.location && haversineKm(p.location, p.location) !== undefined);
@@ -101,9 +103,49 @@ export function summarizeGeo(pois: GeoPoint[], opts: { maxDiameterKm?: number; o
 	const coords = located.map((p) => parse(p.location));
 	const cityCenter = `${median(coords.map((c) => c[0]))},${median(coords.map((c) => c[1]))}`;
 	const byName = new Map(located.map((p) => [p.name, p]));
-	const groups = clusterByDistance(located, maxDiameterKm).sort((a, b) => b.length - a.length);
 
-	const areas: GeoArea[] = groups.map((members, k) => {
+	// 用户自定义景点优先作为片区锚点: 每个锚点先成为一个片区, 再把 1.5km 内、且不撑破片区直径的景点并进去;
+	// 剩余景点按原来的全链接聚类补充片区。没有锚点/锚点无坐标时完全退回原规则。
+	const anchorPois: { anchor: string; poi: GeoPoint & { location: string } }[] = [];
+	for (const raw of opts.anchors ?? []) {
+		const anchor = raw.trim();
+		if (!anchor || anchorPois.some((x) => x.anchor === anchor)) continue;
+		const hit = located.find((p) => p.name === anchor) ?? located.find((p) => p.name.includes(anchor) || anchor.includes(p.name));
+		if (hit && !anchorPois.some((x) => x.poi.name === hit.name)) anchorPois.push({ anchor, poi: hit });
+	}
+
+	let groups: { members: string[]; anchor?: string }[];
+	if (anchorPois.length) {
+		const radius = maxDiameterKm / 2;
+		const anchorClusters = anchorPois.map((a) => ({ anchor: a.anchor, members: [a.poi.name] }));
+		const assigned = new Set(anchorPois.map((a) => a.poi.name));
+		for (const p of located) {
+			if (assigned.has(p.name)) continue;
+			const choices = anchorClusters
+				.map((c) => ({ c, km: haversineKm(p.location, byName.get(c.members[0]!)!.location)! }))
+				.filter((x) => x.km <= radius)
+				.sort((a, b) => a.km - b.km);
+			for (const { c } of choices) {
+				const fits = c.members.every((m) => haversineKm(p.location, byName.get(m)!.location)! <= maxDiameterKm);
+				if (fits) {
+					c.members.push(p.name);
+					assigned.add(p.name);
+					break;
+				}
+			}
+		}
+		const remaining = located.filter((p) => !assigned.has(p.name));
+		const extra = clusterByDistance(remaining, maxDiameterKm)
+			.filter((m) => m.length)
+			.sort((a, b) => b.length - a.length);
+		groups = [...anchorClusters.map((c) => ({ members: c.members, anchor: c.anchor })), ...extra.map((members) => ({ members }))];
+	} else {
+		groups = clusterByDistance(located, maxDiameterKm)
+			.sort((a, b) => b.length - a.length)
+			.map((members) => ({ members }));
+	}
+
+	const areas: GeoArea[] = groups.map(({ members, anchor }, k) => {
 		const pts = members.map((m) => parse(byName.get(m)!.location));
 		const center = `${(pts.reduce((s, p) => s + p[0], 0) / pts.length).toFixed(6)},${(pts.reduce((s, p) => s + p[1], 0) / pts.length).toFixed(6)}`;
 		let diameter = 0;
@@ -114,6 +156,7 @@ export function summarizeGeo(pois: GeoPoint[], opts: { maxDiameterKm?: number; o
 		const district = [...counts.entries()].sort((a, b) => b[1] - a[1])[0]?.[0];
 		return {
 			id: areaId(k),
+			...(anchor ? { anchor } : {}),
 			district,
 			members,
 			center,
@@ -186,8 +229,9 @@ export function renderGeoSummary(g: GeoSummary): string {
 	const lines: string[] = [];
 	for (const a of g.areas) {
 		const far = g.farAreas.includes(a.id) ? " [远郊]" : "";
+		const anchor = a.anchor ? ` [用户想去: ${a.anchor}]` : "";
 		const spread = a.members.length > 1 ? `, 彼此 ≤${a.diameterKm}km` : "";
-		lines.push(`- 片区 ${a.id}${a.district ? ` (${a.district})` : ""}${far}: ${a.members.length} 个${spread}, 距市中心 ${a.fromCityKm}km — ${a.members.join("、")}`);
+		lines.push(`- 片区 ${a.id}${a.district ? ` (${a.district})` : ""}${anchor}${far}: ${a.members.length} 个${spread}, 距市中心 ${a.fromCityKm}km — ${a.members.join("、")}`);
 	}
 	const pairs = nearestAreaPairs(g);
 	if (pairs.length) {

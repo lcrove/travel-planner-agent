@@ -65,7 +65,7 @@ export class TravelOrchestrator {
 				systemPrompt: this.buildSystemPrompt(),
 				model,
 				thinkingLevel: thinking.orchestrator,
-				tools: [this.updateRequestTool(), this.delegateTool(), this.readStateTool(), this.planStepTool(), this.resetPlanTool(), ...extraTools],
+				tools: [this.updateRequestTool(), this.delegateTool(), this.readStateTool(), this.planStepTool(), this.resetPlanTool(), this.replaceAttractionTool(), ...extraTools],
 			},
 			getApiKey,
 			// 逐步路线必须顺序推进; 评审师在代码里异步并行, 不依赖工具并行
@@ -300,6 +300,11 @@ export class TravelOrchestrator {
 				budget: Type.Optional(Type.Number()),
 				currency: Type.Optional(Type.String({ description: "默认 CNY" })),
 				preferences: Type.Optional(Type.Array(Type.String(), { description: "仅限用户提到的偏好, 不要自行补充" })),
+				customAttractions: Type.Optional(
+					Type.Array(Type.String(), {
+						description: "用户明确想去的景点名称, 可以为空; 用作分区锚点, 不要自行编造",
+					}),
+				),
 				events: Type.Optional(
 					Type.Array(
 						Type.Object({
@@ -476,6 +481,25 @@ export class TravelOrchestrator {
 					bus.emitEvent({ type: "state_update", key: k });
 				}
 				return { reset: true, scope, next: "请重新调用 plan_step, 从交通开始逐步规划" };
+			},
+		});
+	}
+
+	private replaceAttractionTool() {
+		return defineTool({
+			name: "replace_attraction",
+			label: "替换景点",
+			description:
+				"用户从「同片区备选景点」里选择替换时使用: 只重排指定的一天, 其他天保持不变。day 从 1 开始; from/to 使用方案中的景点名; to 必须来自备选。",
+			parameters: Type.Object({
+				day: Type.Number({ description: "第几天, 从 1 开始" }),
+				from: Type.String({ description: "当天要替换掉的景点名" }),
+				to: Type.String({ description: "备选中要换上的景点名" }),
+			}),
+			run: async ({ day, from, to }, signal) => {
+				const result = await this.routePlanner.replaceAttraction(day, from, to, signal);
+				if (!result.ok) throw new Error(result.message);
+				return result;
 			},
 		});
 	}

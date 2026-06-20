@@ -2,6 +2,7 @@
  * 共享黑板 (Blackboard): 各个子 agent 把结构化结果写到这里,
  * 编排者和后续子 agent 都能读到, 避免只靠自然语言在 agent 之间传递信息。
  */
+import { clusterByDistance } from "./geo-cluster.js";
 import type {
 	AccommodationData,
 	Attraction,
@@ -38,6 +39,8 @@ export interface TripRequest {
 	budget?: number;
 	currency?: string;
 	preferences?: string[];
+	/** 用户自定义想去的景点 (可为空); 用作分区锚点, 排程时给予软优先级 */
+	customAttractions?: string[];
 	events?: TripEvent[];
 }
 
@@ -604,6 +607,35 @@ export class TripState {
 	}
 
 	/**
+	 * 行程完成后给用户同片区备选: 对每天已安排的景点, 找出同一地理片区 (≤3km) 内
+	 * 尚未排入的候选景点, 供用户选择替换。
+	 */
+	private renderAreaAlternatives(): string | undefined {
+		const plan = this.plan;
+		const candidates = (plan?.candidates ?? []).filter((a): a is Attraction & { location: string } => !!a.location);
+		if (!plan || candidates.length < 3) return undefined;
+		const clusters = clusterByDistance(candidates, 3);
+		const scheduled = new Set((plan.scheduled ?? []).map((s) => s.trim()));
+		const lines: string[] = [];
+		for (const day of plan.days) {
+			const sights = day.stops.filter((s) => s.kind === "sight" && s.activity !== "继续游览").map((s) => s.place);
+			if (!sights.length) continue;
+			const pool = new Set<string>();
+			for (const place of sights) {
+				const cluster = clusters.find((c) => c.some((n) => n === place || n.includes(place) || place.includes(n)));
+				if (cluster) for (const n of cluster) pool.add(n);
+			}
+			const alternatives = [...pool]
+				.filter((n) => ![...scheduled].some((s) => n.includes(s) || s.includes(n)))
+				.filter((n) => !sights.some((s) => n.includes(s) || s.includes(n)))
+				.slice(0, 3);
+			if (alternatives.length) lines.push(`- 第${day.day}天（${sights.join("、")} 所在片区）: 备选 ${alternatives.join("、")}`);
+		}
+		if (!lines.length) return undefined;
+		return [...lines, "", "想换的话直接回复「第 X 天把 A 换成 B」（B 来自上面的备选），我会只重排第 X 天，其他天不变。"].join("\n");
+	}
+
+	/**
 	 * 直接可发给用户的完整方案 (代码生成)。
 	 * plan_step 完成时不再让总调度用长上下文重写一遍, 省掉一次很慢的最终 LLM 生成。
 	 */
@@ -656,6 +688,8 @@ export class TripState {
 		}
 
 		lines.push("", "## 行程", this.renderItineraryTimeline());
+		const alternatives = this.renderAreaAlternatives();
+		if (alternatives) lines.push("", "## 同片区备选景点（可替换）", alternatives);
 		if (d) {
 			lines.push("", "## 天气与提示", `- 天气：${d.weather.summary}（${d.weather.source}）`);
 			if (d.foods.length) {

@@ -19,6 +19,7 @@ export const FIELD_LABELS: Record<RequestField, string> = {
 	travelers: "人数",
 	budget: "预算",
 	preferences: "偏好",
+	customAttractions: "想去景点",
 	events: "固定活动",
 };
 
@@ -73,6 +74,7 @@ export function detectUnstated(patch: TripRequest, userText: string): RequestFie
 	if (patch.travelers !== undefined && !TRAVELER_HINT.test(text)) out.push("travelers");
 	if (patch.budget !== undefined && !BUDGET_HINT.test(text)) out.push("budget");
 	if (patch.preferences?.length && !patch.preferences.some((p) => mentions(p))) out.push("preferences");
+	if (patch.customAttractions?.length && !patch.customAttractions.some((p) => mentions(p))) out.push("customAttractions");
 	// 活动信息来自搜索/外部推断时, 必须让用户确认; 用户原话里没出现活动名或确切日期就标记
 	if (patch.events?.length) {
 		const dateMentioned = (date: string) => {

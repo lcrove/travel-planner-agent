@@ -12,8 +12,8 @@ import {
 } from "@mariozechner/pi-ai";
 
 const ATTRACTIONS = [
-	{ name: "西湖", suggestedHours: 2, ticketPrice: 0, priority: "must", location: "120.14,30.25" },
-	{ name: "灵隐寺", suggestedHours: 2, ticketPrice: 75, priority: "must", openHours: "07:00-18:00", location: "120.10,30.23" },
+	{ name: "西湖", suggestedHours: 2, ticketPrice: 0, priority: "recommended", location: "120.14,30.25" },
+	{ name: "灵隐寺", suggestedHours: 2, ticketPrice: 75, priority: "recommended", openHours: "07:00-18:00", location: "120.10,30.23" },
 	{ name: "浙江省博物馆", suggestedHours: 2, ticketPrice: 0, priority: "recommended", closedOn: ["周一"] },
 	{ name: "宋城", suggestedHours: 3, ticketPrice: 310, priority: "optional" },
 	{ name: "西溪湿地", suggestedHours: 3, ticketPrice: 80, priority: "recommended" },

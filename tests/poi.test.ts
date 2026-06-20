@@ -95,7 +95,7 @@ test("检索类别噪声: 无噪声确定; 有噪声时不同种子会探索不�
 	assert.ok(plans.size >= 3, `不同种子应产生不同检索组合, 实际 ${plans.size} 种`);
 });
 
-test("排程噪声: 相近景点的顺序随种子变化, must 不会被噪声挤掉", () => {
+test("排程噪声: 相近景点的顺序随种子变化, 用户自定义景点不会被噪声挤掉", () => {
 	const A = (name: string, lng: number, extra: Partial<Attraction> = {}): Attraction => ({
 		name,
 		location: `${lng},30.250`,
@@ -111,9 +111,11 @@ test("排程噪声: 相近景点的顺序随种子变化, must 不会被噪声�
 	for (let seed = 0; seed < 20; seed++) firsts.add(pickDayStops(pool, slot, [], { rng: createRng(seed), noise: 0.3 })[0]!.attraction.name);
 	assert.ok(firsts.size >= 2, `默认噪声下首站应有变化, 实际 ${[...firsts].join(",")}`);
 
-	const withMust = [...pool, A("必去", 120.19, { priority: "must" })];
+	const withPreferred = [...pool, A("想去", 120.19)];
 	for (let seed = 0; seed < 20; seed++) {
-		const names = pickDayStops(withMust, { ...slot, maxStops: 3 }, [], { rng: createRng(seed), noise: 0.3 }).map((p) => p.attraction.name);
-		assert.ok(names.includes("必去"), `种子 ${seed}: must 被挤掉 ${names.join(",")}`);
+		const names = pickDayStops(withPreferred, { ...slot, maxStops: 3 }, [], { rng: createRng(seed), noise: 0.3 }, new Set(["想去"])).map(
+			(p) => p.attraction.name,
+		);
+		assert.ok(names.includes("想去"), `种子 ${seed}: 用户自定义景点被挤掉 ${names.join(",")}`);
 	}
 });

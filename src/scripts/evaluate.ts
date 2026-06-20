@@ -10,7 +10,7 @@
  *   维度 (权重)        检查项
  *   可行性 (35%)       时间线有序 / 开放时间 / 闭馆日 / 赶上返程 / 每天闭合 / 景点不重复 / 交通日期
  *   合理性 (25%)       通行占比 / 晚归 / 空档 / 景点密度 / 正餐 / 跨片区 / 末日到站过早
- *   个性化 (15%)       偏好匹配率 / 美食偏好 / 多样性 / 必去覆盖
+ *   个性化 (15%)       偏好匹配率 / 美食偏好 / 多样性 / 自定义景点覆盖
  *   预算 (10%)         是否超支、预算利用率
  *   数据可信度 (15%)   景点坐标 / 通行来自地图 / 交通车次票价 / 酒店坐标价格 / 具体餐厅
  *
@@ -187,11 +187,17 @@ export function evaluateTrip(trip: TripStateJSON): EvalResult {
 	}
 	const cats = new Set(sightsAll.map((s) => cands.get(s.place)?.category).filter(Boolean));
 	pScores.push(Math.min(1, cats.size / Math.min(4, Math.max(1, sightsAll.length))) * 100);
-	const musts = [...cands.values()].filter((a) => a.priority === "must");
-	if (musts.length) {
-		const covered = musts.filter((a) => sightsAll.some((s) => s.place === a.name)).length;
-		pScores.push((covered / musts.length) * 100);
-		if (covered < musts.length) add("个性化", 0, `必去景点未覆盖: ${musts.filter((a) => !sightsAll.some((s) => s.place === a.name)).map((a) => a.name).join("、")}`);
+	const custom = trip.request.customAttractions ?? [];
+	if (custom.length) {
+		const covered = custom.filter((name) => sightsAll.some((s) => s.place.includes(name) || name.includes(s.place))).length;
+		pScores.push((covered / custom.length) * 100);
+		if (covered < custom.length) {
+			add(
+				"个性化",
+				0,
+				`自定义景点未覆盖: ${custom.filter((name) => !sightsAll.some((s) => s.place.includes(name) || name.includes(s.place))).join("、")}`,
+			);
+		}
 	}
 
 	// ------------------------------------------------ 预算

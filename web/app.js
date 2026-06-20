@@ -287,6 +287,7 @@ function renderBoard() {
 			["人数", r.travelers, ["travelers"]],
 			["预算", r.budget && `${r.budget} ${r.currency ?? "CNY"}`, ["budget"]],
 			["偏好", r.preferences?.join("、"), ["preferences"]],
+			["想去景点", r.customAttractions?.join("、"), ["customAttractions"]],
 		].filter(([, v]) => v);
 		const tag = (fields) => (fields.some((f) => assumed.has(f)) ? ` <span class="assumed" title="用户未明确给出, 需确认后才会开始规划">待确认</span>` : "");
 		body.innerHTML = rows.length

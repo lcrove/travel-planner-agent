@@ -72,6 +72,11 @@ test("出发地兜底: 只提取用户原话里明确的 '从X...'", () => {
 	assert.equal(extractOrigin("明天去杭州玩"), undefined);
 });
 
+test("自定义想去景点: 模型自行补的名称会被标为推测", () => {
+	assert.ok(detectUnstated({ customAttractions: ["良渚古城遗址公园"] }, "去杭州玩三天").includes("customAttractions"));
+	assert.ok(!detectUnstated({ customAttractions: ["良渚古城遗址公园"] }, "想去良渚古城遗址公园").includes("customAttractions"));
+});
+
 test("委派前检查: 缺必填项或有未确认推测时拒绝", () => {
 	const r1 = checkReadiness({ destination: "杭州" }, []);
 	assert.equal(r1.ok, false);

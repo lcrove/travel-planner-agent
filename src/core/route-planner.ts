@@ -25,12 +25,14 @@ import {
 	parseAmapFirstPoi,
 	parseAmapFirstPoiId,
 	parseAmapGeo,
+	parseAmapPoiDetail,
 	parseAmapRoute,
 	parseOpenHours,
 	pickDayStops,
 	accessPoints,
 	closestPair,
 	parseAmapGeoAll,
+	parseAmapPois,
 	exceedsReturn,
 	sameSpot,
 	transitFare,
@@ -274,6 +276,8 @@ export class RoutePlanner {
 	private readonly graph;
 	/** 本次研究阶段的景点检索 (Promise 共享给候选池/酒店两个并行分支) */
 	private researchShared?: Promise<ResearchPois>;
+	/** replace_attraction 重排某天时, 强制优先选中的景点 */
+	private forcedForDay?: ReadonlySet<string>;
 
 	constructor(
 		private opts: {
@@ -375,6 +379,94 @@ export class RoutePlanner {
 			return out.result;
 		} finally {
 			this.stepping = false;
+		}
+	}
+
+	/**
+	 * 精确替换: 只重排指定的一天, 把 from 换成 to, 其他天保持不变。
+	 * 复用 batch 的 scheduleDayNode, 但强制优先选中 to; 若 to 因开放/截止/回程排不进去则回滚并报错。
+	 */
+	async replaceAttraction(dayNumber: number, from: string, to: string, signal?: AbortSignal): Promise<{ ok: boolean; message: string }> {
+		const state = this.state;
+		const plan = state.plan;
+		if (!plan || plan.phase !== "done") return { ok: false, message: "行程尚未完成, 不能替换景点" };
+		const day = plan.days.find((d) => d.day === dayNumber);
+		if (!day) return { ok: false, message: `不存在第 ${dayNumber} 天` };
+		const fromStop = day.stops.find(
+			(s) => s.kind === "sight" && (s.place === from || s.place.includes(from) || from.includes(s.place)),
+		);
+		if (!fromStop) return { ok: false, message: `第 ${dayNumber} 天没有找到景点「${from}」` };
+		const candidate = (plan.candidates ?? []).find((a) => a.name === to || a.name.includes(to) || to.includes(a.name));
+		if (!candidate) return { ok: false, message: `候选池里没有「${to}」` };
+		if (plan.scheduled.some((n) => n.includes(candidate.name) || candidate.name.includes(n))) {
+			return { ok: false, message: `「${candidate.name}」已经安排在行程中, 不能重复替换` };
+		}
+
+		const snapshot = {
+			stops: JSON.parse(JSON.stringify(day.stops)) as typeof day.stops,
+			scheduled: [...plan.scheduled],
+			closed: day.closed,
+			endPlace: day.endPlace,
+			endTime: day.endTime,
+			startPlace: day.startPlace,
+			startTime: day.startTime,
+			current: plan.current,
+			phase: plan.phase,
+			eventKeys: plan.eventKeys ? [...plan.eventKeys] : undefined,
+			forced: this.forcedForDay,
+		};
+		const restore = () => {
+			day.stops = snapshot.stops;
+			day.closed = snapshot.closed;
+			day.endPlace = snapshot.endPlace;
+			day.endTime = snapshot.endTime;
+			day.startPlace = snapshot.startPlace;
+			day.startTime = snapshot.startTime;
+			plan.scheduled = snapshot.scheduled;
+			plan.current = snapshot.current;
+			plan.phase = snapshot.phase;
+			plan.eventKeys = snapshot.eventKeys;
+			this.forcedForDay = snapshot.forced;
+			state.syncItinerary();
+			state.refreshBudget();
+		};
+
+		// 保留当天起点 (车站/酒店/free), 清掉其余站点后按新候选重排
+		const first = day.stops[0];
+		const startStop = first && ["station", "hotel", "free"].includes(first.kind) ? first : undefined;
+		const startPlace = startStop?.place ?? day.startPlace;
+		const startTime = startStop?.start ?? day.startTime;
+		if (!startPlace || !startTime) return { ok: false, message: `第 ${dayNumber} 天缺少起点信息, 无法重排` };
+		const oldSights = day.stops.filter((s) => s.kind === "sight").map((s) => s.place);
+		plan.scheduled = plan.scheduled.filter((n) => !oldSights.some((o) => o.includes(n) || n.includes(o)));
+		day.stops = startStop ? [startStop] : [];
+		day.closed = false;
+		delete day.endPlace;
+		delete day.endTime;
+		day.startPlace = startPlace;
+		day.startTime = startTime;
+		plan.current = { day: dayNumber, place: startPlace, time: startTime };
+		const event = (state.request.events ?? []).find((e) => e.date === day.date);
+		if (event) plan.eventKeys = (plan.eventKeys ?? []).filter((k) => !k.startsWith(`${day.date}:`));
+
+		this.forcedForDay = new Set([candidate.name]);
+		try {
+			await this.scheduleDayNode({ day: dayNumber, cutoff: this.dayCutoff(state, day), event } as unknown as PlanStepGraphStateT, signal);
+			plan.phase = "done";
+			state.syncItinerary();
+			state.refreshBudget();
+			const ok = plan.scheduled.some((n) => n.includes(candidate.name) || candidate.name.includes(n));
+			if (!ok) {
+				restore();
+				return { ok: false, message: `「${candidate.name}」无法排进第 ${dayNumber} 天 (开放时间/截止/回程限制), 已恢复原行程` };
+			}
+			const sights = day.stops.filter((s) => s.kind === "sight").map((s) => s.place);
+			return { ok: true, message: `第${dayNumber}天已把「${fromStop.place}」替换为「${candidate.name}」; 当天行程: ${sights.join(" → ")}` };
+		} catch (err) {
+			restore();
+			return { ok: false, message: `重排第 ${dayNumber} 天失败: ${(err as Error).message}` };
+		} finally {
+			this.forcedForDay = snapshot.forced;
 		}
 	}
 
@@ -948,9 +1040,11 @@ export class RoutePlanner {
 			return summary;
 		});
 		const enough = pois.length >= 5;
+		// 列表模式不再下发任何外部工具 schema, 避免模型误调 search_hotel 等 (只会在被拦截时多烧一轮)
+		const candidateSpec = this.spec("destination");
 		await this.runLogged(
 			state,
-			this.spec("destination"),
+			enough ? { ...candidateSpec, tools: [] } : candidateSpec,
 			this.candidatesTask(state, enough ? pois : [], weatherText, enough ? geo : undefined),
 			{ action: "候选景点池" },
 			submission,
@@ -959,6 +1053,20 @@ export class RoutePlanner {
 		);
 		const data = picked as CandidatesDataT | undefined;
 		if (!data) throw new Error("目的地研究员没有提交候选景点池");
+		// 用户自定义景点必须进入候选池: 模型漏选时由代码补上 (后续统一做坐标解析)
+		for (const name of r.customAttractions ?? []) {
+			const key = name.trim();
+			if (!key || data.attractions.some((a) => a.name.includes(key) || key.includes(a.name))) continue;
+			const poi = pois.find((p) => p.name.includes(key) || key.includes(p.name));
+			data.attractions.push({
+				name: poi?.name ?? key,
+				suggestedHours: 2,
+				ticketPrice: 0,
+				priority: "recommended",
+				...(poi?.location ? { location: poi.location } : {}),
+				...(poi?.category ? { category: poi.category } : {}),
+			});
+		}
 		if (!weatherText) {
 			// 模型是按常识估的天气; 实时/气候数据此时一般已经返回, 以数据为准
 			const info = weatherInfoFromTool(await weatherPromise);
@@ -1033,9 +1141,58 @@ export class RoutePlanner {
 			const random = { rng: createRng(deriveSeed(plan.seed ?? 0, "candidates")), noise: planNoise };
 			const t0 = Date.now();
 			const counter = { n: 0 };
+			const custom = [...new Set((r.customAttractions ?? []).map((s) => s.trim()).filter(Boolean))].slice(0, 6);
 			const cats = poiSearchPlan(r.preferences, 4, random);
-			const lists = await Promise.all(cats.map((category) => this.searchPois(city, category, signal, counter)));
-			const merged = filterNearCity(mergePois(lists));
+			// 用户自定义景点与常规类别并行检索; 自定义景点作为片区锚点, 常规检索负责补充候选
+			const [customLists, lists] = await Promise.all([
+				Promise.all(custom.map((name) => this.searchPois(city, undefined, signal, counter, name))),
+				Promise.all(cats.map((category) => this.searchPois(city, category, signal, counter))),
+			]);
+			for (let i = 0; i < custom.length; i++) {
+				if (customLists[i]!.length) continue;
+				const location = await this.geocode(custom[i]!, city, signal, counter);
+				if (location) customLists[i] = [{ name: custom[i]!, location }];
+			}
+			let merged = filterNearCity(mergePois([...customLists, ...lists]));
+			// 自定义锚点周边 3km 再搜一轮景点, 让片区不只依赖同类别检索
+			let nearbyCount = 0;
+			if (custom.length) {
+				const anchors = custom
+					.map((name) => merged.find((p) => p.location && (p.name === name || p.name.includes(name) || name.includes(p.name))))
+					.filter((p): p is SourcePoi & { location: string } => !!p?.location)
+					.slice(0, 6);
+				const around = await Promise.all(
+					anchors.map(async (p) => {
+						const text = await this.callTool(
+							"amap__maps_around_search",
+							{ keywords: "景点", location: p.location, radius: "3000" },
+							signal,
+							counter,
+						);
+						return parseAmapPois(text ?? "");
+					}),
+				);
+				// 周边搜索默认不带坐标; 取每锚点前 2 个非子景点/非重复的 POI, 用 search_detail 补坐标
+				const seenNear = new Set(merged.map((p) => p.name));
+				const nearby: SourcePoi[] = [];
+				for (let i = 0; i < anchors.length && nearby.length < 6; i++) {
+					const anchorName = anchors[i]!.name;
+					let taken = 0;
+					for (const p of around[i] ?? []) {
+						if (!p.id || !p.name || p.name.includes("-")) continue;
+						if (p.name.includes(anchorName) || anchorName.includes(p.name) || seenNear.has(p.name)) continue;
+						const detail = await this.callTool("amap__maps_search_detail", { id: p.id }, signal, counter);
+						const info = detail ? parseAmapPoiDetail(detail) : undefined;
+						if (!info?.location) continue;
+						seenNear.add(info.name);
+						nearby.push({ name: info.name, location: info.location, address: p.address, category: "周边景点" });
+						taken++;
+						if (taken >= 2 || nearby.length >= 6) break;
+					}
+				}
+				nearbyCount = nearby.length;
+				if (nearby.length) merged = filterNearCity(mergePois([merged, nearby]));
+			}
 			// 噪声: 打乱给 LLM 的顺序, 避免它总是挑列表前几个
 			const pois = random.noise > 0 ? shuffle(merged, random.rng) : merged;
 			await Promise.all(
@@ -1056,10 +1213,10 @@ export class RoutePlanner {
 					),
 			);
 			// 代码估算景点之间的物理距离并分片区 (不调用外部服务), 给候选挑选和酒店选址用
-			const geo = summarizeGeo(pois);
+			const geo = summarizeGeo(pois, { anchors: custom });
 			this.logPlannerRun(
 				"飞猪景点检索",
-				`${pois.length} 个景点, ${geo.areas.length} 个片区${geo.outliers.length ? `, 远郊 ${geo.outliers.join("、")}` : ""} (类别: ${cats.map((c) => c ?? "综合").join("/")}; 种子 ${plan.seed}; 噪声 ${random.noise})`,
+				`${pois.length} 个景点, ${geo.areas.length} 个片区${custom.length ? `, 自定义锚点 ${custom.length}${nearbyCount ? ` + 周边 ${nearbyCount}` : ""}` : ""}${geo.outliers.length ? `, 远郊 ${geo.outliers.join("、")}` : ""} (类别: ${cats.map((c) => c ?? "综合").join("/")}; 种子 ${plan.seed}; 噪声 ${random.noise})`,
 				counter.n,
 				Date.now() - t0,
 			);
@@ -1083,8 +1240,13 @@ export class RoutePlanner {
 	}
 
 	/** 代码调用飞猪 search_poi; 从 details.items 读完整列表 (给 LLM 的文本只有 8 条) */
-	private async searchPois(city: string, category: string | undefined, signal?: AbortSignal, counter?: { n: number }): Promise<SourcePoi[]> {
-		const r = await this.callToolResult("fliggy__search_poi", { cityName: city, ...(category ? { category } : {}) }, signal, counter);
+	private async searchPois(city: string, category: string | undefined, signal?: AbortSignal, counter?: { n: number }, keyword?: string): Promise<SourcePoi[]> {
+		const r = await this.callToolResult(
+			"fliggy__search_poi",
+			{ cityName: city, ...(category ? { category } : {}), ...(keyword ? { keyword } : {}) },
+			signal,
+			counter,
+		);
 		if (!r) return [];
 		const items = (r.details as { items?: unknown[] } | undefined)?.items;
 		return items ? parseFliggyPois({ itemList: items }) : parseFliggyPois(r.text);
@@ -1120,9 +1282,11 @@ export class RoutePlanner {
 			try {
 				const { geo, pois } = await this.getResearchPois(signal);
 				const byName = new Map(pois.map((x) => [x.name, x]));
+				const customSet = new Set(this.state.request.customAttractions ?? []);
+				const isCustom = (n: string) => [...customSet].some((p) => n.includes(p) || p.includes(n));
 				anchor = pickHotelAnchor(
 					geo,
-					(n) => ({ 5: 3, 4: 2 })[byName.get(n)?.poiLevel ?? 0] ?? 1,
+					(n) => (({ 5: 3, 4: 2 })[byName.get(n)?.poiLevel ?? 0] ?? 1) + (isCustom(n) ? 2 : 0),
 					(n) => byName.get(n)?.location,
 				);
 				if (anchor) hotels = await this.searchHotels(anchor.poiName, signal, counter);
@@ -1142,9 +1306,10 @@ export class RoutePlanner {
 			choice = data;
 			return summary;
 		});
+		const hotelSpec = this.spec("destination");
 		await this.runLogged(
 			state,
-			this.spec("destination"),
+			fromList ? { ...hotelSpec, tools: [] } : hotelSpec,
 			fromList ? this.hotelPickTask(state, hotels, anchor!) : this.hotelTask(state),
 			{ action: "选择酒店" },
 			submission,
@@ -1187,7 +1352,7 @@ export class RoutePlanner {
 		if (!acc || cands.length < 3) return undefined;
 		const options = [acc.recommended, ...(acc.alternatives ?? [])].filter((h) => h.location);
 		if (options.length < 2 || !acc.recommended.location) return undefined;
-		const weight = { must: 2, recommended: 1, optional: 0.5 } as const;
+		const weight = { must: 1, recommended: 1, optional: 0.5 } as const;
 		const cost = (loc: string) => {
 			let sum = 0;
 			let w = 0;
@@ -1320,6 +1485,7 @@ export class RoutePlanner {
 		const rng = createRng(deriveSeed(plan.seed ?? 0, `day${day.day}`));
 		const maxStops = Math.max(1, planProfile.maxStopsPerDay - 1 - (event ? 1 : 0));
 		const excluded: string[] = [];
+		const preferred = new Set(state.request.customAttractions ?? []);
 		let sightCount = 0;
 		for (let attempt = 0; sightCount < maxStops && attempt < maxStops + 4; attempt++) {
 			const taken = [...plan.scheduled, ...entries.map((e) => e.target.name), ...excluded];
@@ -1328,6 +1494,8 @@ export class RoutePlanner {
 				{ place: from.place, location: from.location, locations: from.options, time: now, cutoff, weekday: day.weekday, maxStops: 1, hadLunch, hadDinner, endLocation: end.location },
 				taken,
 				{ rng, noise: planNoise },
+				preferred,
+				this.forcedForDay,
 			);
 			if (!pick) break;
 			const a = pick.attraction;
@@ -1627,10 +1795,13 @@ export class RoutePlanner {
 			`- 目的地: ${r.destination ?? "(未提供)"}; 人数 ${r.travelers ?? 1}; 预算 ${r.budget ?? "未设置"} ${r.currency ?? "CNY"}`,
 			`- 偏好: ${(r.preferences ?? []).join("、") || "未指定"}`,
 			r.events?.length ? `- 固定活动 (系统会单独排入, 不要放进候选): ${r.events.map((e) => `${e.date ?? "?"} ${e.name}`).join("; ")}` : "",
-			"- 候选要覆盖几个不同片区, 便于每天围绕一片区域游览; must 只给真正的必去景点。",
+			"- 候选要覆盖几个不同片区, 便于每天围绕一片区域游览; 没有“必去”概念, priority 只用 recommended / optional 表达推荐度。",
+			r.customAttractions?.length
+				? `- 用户想去景点: ${r.customAttractions.join("、")}; **必须包含在候选中**, 并优先围绕它们所在片区选择其他景点。`
+				: "",
 			"- 每个候选必须给 suggestedHours、ticketPrice、priority; 知道的话给 openHours 和 closedOn (例如博物馆常见周一闭馆)。",
 			planNoise > 0
-				? "- 不要只挑最热门的: 在必去景点之外, 混入 2~3 个有特色、评价好但相对小众的景点, 让每次行程有些新意。"
+				? "- 不要只挑最热门的: 在推荐景点之外, 混入 2~3 个有特色、评价好但相对小众的景点, 让每次行程有些新意。"
 				: "",
 			fromList
 				? [
@@ -1647,7 +1818,7 @@ export class RoutePlanner {
 									"",
 									"挑选时利用距离信息:",
 									`- 候选尽量来自 ${Math.min(days + 1, geo.areas.length)} 个左右的片区, 让每天能落在 1~2 个相邻片区里; 同一片区内的景点可以多选几个 (步行可达, 省通勤)。`,
-									"- 远郊片区往返成本高, 只有 must 级别或非常符合偏好时才选, 整个行程最多 1 个远郊片区。",
+									"- 远郊片区往返成本高, 只有非常符合偏好时才选, 整个行程最多 1 个远郊片区。",
 									"- 不要只挑互相很远的零散景点; 也不要全部集中在同一个片区 (多天行程会单调)。",
 								]
 							: []),
@@ -1657,6 +1828,7 @@ export class RoutePlanner {
 			"## 天气 (提交 weather 时据此填写; 没有数据时 source 填 knowledge)",
 			weatherText ? weatherText.slice(0, 800) : "(数据稍后由系统补充; weather 先按常识简要估计, source 填 knowledge)",
 			"- foods 用你对当地美食的了解填写 2~4 个即可。",
+			"- submit_result: summary 不超过 300 字; data 必须是对象 { attractions, weather, foods, tips? }, 不能只传景点数组。",
 		]
 			.filter((x) => x !== "")
 			.join("\n");
@@ -1678,6 +1850,7 @@ export class RoutePlanner {
 			`- 总预算 ${r.budget ?? "未设置"} ${r.currency ?? "CNY"} (含交通/门票/餐饮), 住宿价格要与之匹配; 偏好: ${(r.preferences ?? []).join("、") || "未指定"}`,
 			"- **只从下面的飞猪酒店列表里挑选**, name 和 pricePerNight 原样照抄; 数据已给全, **不要调用任何工具**, 直接 submit_result。",
 			"- 提交 area、recommended、alternatives (2 个, 也从列表里选); 距景点集中区近、价格合适、档次匹配者优先。",
+			"- submit_result: summary 不超过 200 字; data 必须是对象 { area, recommended, alternatives }。",
 			"",
 			"## 飞猪酒店 (按景点集中区检索)",
 			...lines,
@@ -1694,6 +1867,7 @@ export class RoutePlanner {
 			`- 偏好: ${(r.preferences ?? []).join("、") || "未指定"}`,
 			"- 选在市中心/主要景点集中、地铁方便的区域; 用 fliggy__search_hotel 搜索 1~2 次即可。",
 			"- 提交 area、recommended (name、pricePerNight, 有的话给 address/location)、alternatives (1~2 个)。入住/晚数/房间数由系统计算。",
+			"- submit_result: summary 不超过 200 字; data 必须是对象 { area, recommended, alternatives }。",
 		].join("\n");
 	}
 
