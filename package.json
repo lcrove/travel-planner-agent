@@ -15,6 +15,7 @@
     "web": "tsx src/web/server.ts",
     "web:mock": "tsx src/web/server.ts --mock",
     "stats": "tsx src/scripts/phase-stats.ts",
+    "tokens": "tsx src/scripts/tokens.ts",
     "eval": "tsx src/scripts/evaluate.ts"
   },
   "engines": {

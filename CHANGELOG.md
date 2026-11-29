@@ -10,9 +10,21 @@
 - **行程质量评测** `npm run eval`（`src/scripts/evaluate.ts`, 方法见 `docs/evaluation.md`）：规则化打分，可行性 35% / 合理性 25% / 个性化 15% / 预算 10% / 数据可信度 15%，输出扣分明细与多次运行对比。
 - **分环节耗时统计** `npm run stats`（`src/scripts/phase-stats.ts`）：启动/需求解析/研究阶段三分支/逐天排程/收尾/编排者轮次，多次运行取均值/最小/最大。
 - **大景区多出入口**：高德地理编码的多个结果作为出入口，进出各取最近；**酒店按景点分布选址**：按景点最密集片区检索飞猪酒店（带坐标）+ 汇合后按候选景点平均通勤重排。新版 6 次运行全程通行从平均 556 分钟降到 439 分钟（−21%），每个景点分摊的通行 67→45 分钟（−33%）。
+- **Token 消耗统计** `npm run tokens`（`src/scripts/token-usage.ts`）：按 agent 汇总 input / cacheRead / output / total、提示词与工具结果长度；`npm run e2e` 报告自动附带 token 表。
+- **逐角色思考开关** `SUBAGENT_THINKING_<ID>`（destination / transport / itinerary / review / budget），未设置时继承 `SUBAGENT_THINKING`，便于按角色做成本/质量实验。
+
+### 优化
+
+- **提示词精简**：orchestrator / destination / itinerary / review / budget / sub-agent-system 合计 18,281→13,800 字符（−24%），去掉重复规则和过时说明，不改变状态机约束。
+- **交通工具结果压缩**：飞猪机票/火车票原始 JSON 压成每行一个方案，12306 余票上限 8000→3000 字，通用截断按行边界；transport 工具结果约 28k→9k 字符。同一 3 天查询总 token 110.0k→91.9k（−16%），评分持平。
+- **transport 查询流程**：飞猪去程/返程 + 12306 站码并行，随后 12306 两端余票并行后提交；火车优先 `sortType=8`，避免价格升序筛出大量普速慢车。
+- **思考 A/B 结论**：逐角色开启思考均未提升评分，review/budget 延迟惩罚最大；默认保持全部关闭。见 `docs/optimization-log.md` Round 9。
 
 ### 修复
 
+- **出发地漏记**：模型偶尔漏传用户原话里的出发地，导致 `plan_step` 报「缺少出发地」；`update_trip_request` 现在从「从X去/到/飞」兜底提取，并在日期校验失败时提示一次传全所有字段。
+- **plan_step 失败熔断**：子 agent 配置错误（如不支持的思考档位返回 400）时，编排者曾连续重试 40+ 次、消耗 90 万 token；连续失败 3 次后禁止继续调用并要求向用户说明。
+- **思考档位兼容**：MiMo/DeepSeek 只接受 `none|low|medium|high`，`minimal`/`xhigh` 会返回 400；现在自动映射为 `low`/`high`。
 - 景点必须在闭园前游完（评测发现灵隐寺被排到 16:07-18:07，17:30 已闭园）；逐个选点的真实通行校验也检查闭园时间。
 - 跨过整个午饭时段的大景区游览拆成上半程/午餐/继续游览，不再缺午餐。
 - 最后一天排完直接进入收尾，`plan_step` 6 → 5 次。

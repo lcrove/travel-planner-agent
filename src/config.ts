@@ -44,6 +44,8 @@ export function resolveModel(): Model<any> {
 			cost: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0 },
 			contextWindow: 128_000,
 			maxTokens: Number(process.env.LLM_MAX_TOKENS) || 16_384,
+			// MiMo/DeepSeek 只接受 none/low/medium/high; 把 minimal/xhigh 映射到相邻档位
+			thinkingLevelMap: thinkingFormat === "deepseek" ? { minimal: "low", xhigh: "high" } : undefined,
 			compat: thinkingFormat ? { thinkingFormat } : undefined,
 		} satisfies Model<"openai-completions">;
 	}
@@ -70,6 +72,16 @@ export const thinking = {
 	orchestrator: parseLevel(process.env.LLM_THINKING, "off"),
 	subAgent: parseLevel(process.env.SUBAGENT_THINKING, "off"),
 };
+
+/**
+ * 按专家覆盖思考强度, 便于逐个角色做成本/质量实验:
+ *   SUBAGENT_THINKING_DESTINATION=low
+ * 未设置时继承 SUBAGENT_THINKING。
+ */
+export function thinkingFor(agentId: string): ThinkingLevel {
+	const key = `SUBAGENT_THINKING_${agentId.toUpperCase().replace(/[^A-Z0-9]/g, "_")}`;
+	return parseLevel(process.env[key], thinking.subAgent);
+}
 
 /**
  * 速度/质量档位。不同档位只改“查询预算/每天站点数/评审车道/密度提示”，

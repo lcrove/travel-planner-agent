@@ -37,7 +37,10 @@ export function slim(value: unknown, opts: SlimOptions = {}): unknown {
 
 export function truncate(text: string, maxChars = 8000): string {
 	if (text.length <= maxChars) return text;
-	return `${text.slice(0, maxChars)}\n…[结果过长, 已截断 ${text.length - maxChars} 字符。请缩小查询范围]`;
+	// 尽量按行截断, 避免把一条车次/价格从中间切开
+	const cut = text.lastIndexOf("\n", maxChars);
+	const head = cut > maxChars * 0.8 ? text.slice(0, cut) : text.slice(0, maxChars);
+	return `${head}\n…[结果过长, 已截断 ${text.length - head.length} 字符。请缩小查询范围]`;
 }
 
 /** 文本若是 JSON 则瘦身后重新序列化, 否则只截断 */

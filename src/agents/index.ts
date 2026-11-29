@@ -48,9 +48,7 @@ export const SPECIALIST_DEFS: SpecialistDef[] = [
 			"fliggy__search_flight",
 			"fliggy__search_train",
 			"rail12306__get-station-code-of-citys",
-			"rail12306__get-stations-code-in-city",
 			"rail12306__get-tickets",
-			"rail12306__get-interline-tickets",
 		],
 	},
 	{
@@ -65,7 +63,9 @@ export const SPECIALIST_DEFS: SpecialistDef[] = [
 		maxToolCalls: 4,
 		toolPatterns: [
 			"amap__maps_geo",
-			"amap__maps_direction_*",
+			"amap__maps_direction_transit_integrated",
+			"amap__maps_direction_walking",
+			"amap__maps_direction_driving",
 			"amap__maps_distance",
 			"amap__maps_around_search",
 			// batch 代码排程地理编码失败时的兜底 (text_search → search_detail)

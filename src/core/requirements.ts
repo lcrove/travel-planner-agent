@@ -85,6 +85,18 @@ export function detectUnstated(patch: TripRequest, userText: string): RequestFie
 	return out;
 }
 
+/**
+ * 从用户原话中提取明确的出发地 ("从上海出发/去/到/飞/坐...")。
+ * 只在 origin 缺失且用户确实写了 "从X..." 时兜底, 不做任何猜测。
+ */
+export function extractOrigin(userText: string): string | undefined {
+	const m = userText.replace(/\s+/g, "").match(/从([一-龥A-Za-z]{2,12}?)(?:出发|启程|去|到|飞|坐|前往)/);
+	if (!m) return undefined;
+	const place = m[1]!.replace(/^(?:我家|家里|公司|这边|那里)/, "");
+	if (!place || /^(?:这里|那里|哪里|哪)/.test(place)) return undefined;
+	return place;
+}
+
 export interface Readiness {
 	ok: boolean;
 	missing: RequestField[];

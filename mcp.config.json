@@ -47,7 +47,8 @@
         "maxRetries": 2
       },
       "toolTimeoutMs": 45000,
-      "enabled": true
+      "enabled": true,
+      "maxResultChars": 3000
     },
     "fliggy": {
       "type": "flyai-cli",
@@ -58,7 +59,8 @@
         "maxRetries": 3
       },
       "toolTimeoutMs": 60000,
-      "enabled": true
+      "enabled": true,
+      "maxResultChars": 5000
     }
   },
   "maxResultChars": 8000,

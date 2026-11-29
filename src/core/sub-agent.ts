@@ -1,6 +1,6 @@
 import { Agent, type AgentTool } from "@mariozechner/pi-agent-core";
 import { Type, type Model, type TSchema } from "@mariozechner/pi-ai";
-import { getApiKey, thinking } from "../config.js";
+import { getApiKey, thinkingFor } from "../config.js";
 import { renderPrompt } from "../prompts/index.js";
 import { bus } from "./events.js";
 import { SECTION_SCHEMAS } from "./schemas.js";
@@ -117,7 +117,7 @@ export async function runSubAgent(
 				toolList: [...spec.tools, ...(spec.contextTools?.(ctx.state) ?? [])].map((t) => `- ${t.name}`).join("\n") || "(无外部工具)",
 			}),
 			model: ctx.model,
-			thinkingLevel: thinking.subAgent,
+			thinkingLevel: thinkingFor(spec.id),
 			tools: [...spec.tools, ...(spec.contextTools?.(ctx.state) ?? []), submitTool],
 		},
 		getApiKey,

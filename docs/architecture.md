@@ -77,6 +77,10 @@ src/
     stubs.ts            mock 模式的同名离线桩
   scripts/check-tools.ts  外部服务自检 (npm run tools)
   scripts/e2e.ts        端到端真实测试 + 报告 (npm run e2e)
+  scripts/evaluate.ts   行程质量评测 (npm run eval)
+  scripts/phase-stats.ts 分环节耗时统计 (npm run stats)
+  scripts/tokens.ts     按 agent 统计 token 消耗 (npm run tokens)
+  scripts/analyze-session.ts 单会话耗时分析 (npm run analyze)
   web/
     server.ts           Web UI 服务: SSE 事件流 + REST API + 高德安全密钥代理 (仅监听 127.0.0.1)
     itinerary-tracker.ts  行程版本跟踪: 每次行程更新对比每日地点增删
@@ -104,6 +108,7 @@ mcp.config.json         外部服务配置
 - **大景区多出入口**：西湖、湿地、公园类长时间景点会用高德地理编码的全部结果作为额外出入口（飞猪只给一个点，如西湖在西南角龙井路），排程时从离当前位置最近的入口进、离下一站最近的出口出；跨过整个午饭时段的游览拆成「上半程 → 景区附近午餐 → 继续游览」。
 - **酒店按景点分布选址**：酒店分支等共享的飞猪景点检索（约 2.5s）后，以景点价值最高的非远郊片区为锚点调用飞猪 `search_hotel`（带坐标/价格），LLM 只从列表挑；三分支汇合后按「到候选景点的平均通勤」重排，省 5 分钟以上且价格不超过 1.3 倍才换。
 - **坐标缓存钩子**（`src/core/poi-cache.ts`）：`PoiCache` 接口（`get / set / listCity?`），默认进程内 `MemoryPoiCache`；可通过 `new TravelOrchestrator(model, specialists, tools, store, { poiCache })` 换成 JSON 文件 / SQLite / Redis / 自建 POI 库。缓存抛错会被吞掉并降级为实时查询。
+- **交通结果压缩**：飞猪机票/火车票的原始 JSON 字段冗余很多，给 LLM 的文本压成每行一个方案（车次、站点、时刻、时长、价格、预订链接）；12306 余票单次最多 3000 字。transport 的工具结果从约 28k 字符降到约 9k。
 - 每个专家在 `src/agents/index.ts` 里用 `toolPatterns` 声明自己需要的工具。
 - 某个服务连不上时只会告警并跳过，它对应的工具会自动从 agent 身上去掉。编排者的 prompt 会列出每个专家实际可用的工具。
 - 新增一个 MCP 服务的步骤：在 `mcp.config.json` 里加一项，然后把它的工具模式加到相应专家的 `toolPatterns` 里。
@@ -133,7 +138,9 @@ mcp.config.json         外部服务配置
 部分模型（例如小米 MiMo）在服务端默认开启深度思考。实测每轮会先输出 1–2.7 万字的推理内容，单轮耗时 2–3 分钟，导致子 agent 反复超时。
 
 - 本项目默认**关闭**思考：`thinkingFormat` 会按 `LLM_BASE_URL` 自动识别（MiMo、DeepSeek 用 `thinking.type`，千问、智谱用 `enable_thinking`）。关闭后实测思考内容为 0 字，子 agent 从超时变为几十秒完成。
-- 如需开启：设置 `LLM_THINKING`（总调度）或 `SUBAGENT_THINKING`（专家），可选值为 `minimal`、`low`、`medium`、`high`。参数格式识别不对时，可以用 `LLM_THINKING_FORMAT` 手动指定。
+- 如需开启：设置 `LLM_THINKING`（总调度）或 `SUBAGENT_THINKING`（专家），可选值为 `off|minimal|low|medium|high`。按角色覆盖用 `SUBAGENT_THINKING_DESTINATION`、`_TRANSPORT`、`_ITINERARY`、`_REVIEW`、`_BUDGET`，未设置时继承 `SUBAGENT_THINKING`。参数格式识别不对时，可以用 `LLM_THINKING_FORMAT` 手动指定。
+- MiMo/DeepSeek 只接受 `none|low|medium|high`；代码把 `minimal` 映射为 `low`、`xhigh` 映射为 `high`，避免请求返回 400。
+- 2026-11-29 逐角色 A/B（同一 3 天查询，思考档位 low）：开启思考没有提升行程评分，端到端延迟变为 1.0~2.3 倍，因此默认保持全部关闭。详见 [optimization-log.md](optimization-log.md) Round 9。
 
 ## 运行时限制
 
@@ -141,7 +148,7 @@ mcp.config.json         外部服务配置
 |---|---|---|
 | 单次工具调用 | 超时就中止底层请求，把错误返回给模型（排队和重试的时间都算在内） | `mcp.config.json` 的 `toolTimeoutMs`（全局默认 60s，可以按 provider 覆盖） |
 | 外部服务频率 | 每个 provider 的工具共享并发数和最小调用间隔；遇到 429 或 QPS 超限时指数退避重试 | 按 provider 配置 `rateLimit: { maxConcurrency, minIntervalMs, maxRetries }` |
-| 总调度 | 单轮最多 60 次工具调用；`web_search` 最多 4 次、同一查询最多 2 次、同参数工具最多 3 次；40 轮时 steer 要求收尾，50 轮强制中止 | `src/core/orchestrator.ts` 顶部常量 |
+| 总调度 | 单轮最多 60 次工具调用；`web_search` 最多 4 次、同一查询最多 2 次、同参数工具最多 3 次；40 轮时 steer 要求收尾，50 轮强制中止；`plan_step` 连续失败 3 次后禁止继续重试 | `src/core/orchestrator.ts` 顶部常量 |
 | 子 agent | 每个角色有独立软/硬轮数上限，超过软上限要求立即提交，超过硬上限中止；总时长超过上限也中止 | 默认 12/16；目的地 6/10、行程 5/8、交通 8/12、评审 3/5、预算 3/5；`SUBAGENT_TIMEOUT_MS`（默认 5 分钟），行程规划师 `ITINERARY_TIMEOUT_MS`（默认 8 分钟） |
 | 逐步路线 | 每个 `plan_step` 只推进一步；同一步未完成时重复调用会被拒绝；每天最多 5 个景点/餐食站点；最后一天在返程发车前 120 分钟结束 | `src/core/route-planner.ts` 顶部常量 |
 | 评审 | 每段异步串行评审，最多 1 个并发；只读黑板，不调用外部工具；失败只记 info 告警，不阻塞主流程；最终 `finalize` 等待队列清空 | 同 `SUBAGENT_TIMEOUT_MS` |
@@ -222,6 +229,48 @@ LLM 容易用「合理默认值」补全缺失的信息，然后直接开始规�
 8. **batch 流水线（当前默认）**：参考同类项目（FloatTrip、RAG+GA 行程平台、TripPlannerAI 等）把「每个景点两次 LLM」改为「候选池一次检索 + 代码排程 + 代码直连高德」，研究阶段三路并行，预算明细直接写进审计任务（1 轮 LLM）。同一 3 天查询 4 次真实运行 **86.8s / 92.4s / 98.3s / 112.2s（均值 97.4s）**，比 Round 3 的 510.5s **快约 81%**，景点 8~11 个。之后候选池改用飞猪景点（LLM 1 轮、不调用工具），并改为基于真实通行逐个选点，最近两次真实运行 **67.9s / 76.0s**、各 9 个景点。详见 [optimization-log.md](optimization-log.md) Round 5、6。
 
 工具耗时差异本身来自外部服务：高德单并发+400ms 间隔、飞猪/12306 网络和余票查询、以及工具超时/重试；这些在「步骤」指标里单独显示 `toolMs`，不会再和 LLM 推理时间混在一起。
+
+### Token 消耗（Round 9, 2026-11-29）
+
+`npm run tokens` 从会话消息和 `output/steps/*` 转录中按 agent 汇总 input / cacheRead / output / total。
+
+同一 3 天查询（上海→杭州，MiMo v2.6 flash）精简前后：
+
+| 指标 | 精简前 run19 | 精简后 run24/25/27 均值 | 变化 |
+|---|---:|---:|---:|
+| 总 token | 110.0k | 88.9k | **−19%** |
+| transport | 49.7k | 33.5k | −33% |
+| orchestrator | 36.4k | 31.3k | −14% |
+| destination | 14.2k | 13.5k | −5% |
+| review | 8.0k | 8.9k | +11% |
+| budget | 1.8k | 1.7k | −6% |
+| 端到端 | 64.5s | 77.0s | +12.5s（噪声波动） |
+| 质量评分 | 99 (A) | 98.7 (A) | 持平 |
+
+单次运行的 token 波动主要来自 LLM 轮次：transport 3~5 轮对应 20~41k，orchestrator 7~10 轮对应 24~38k。
+
+提示词精简：orchestrator 6.2k→4.0k 字符、destination 4.9k→3.1k、itinerary 2.2k→1.7k、review 1.5k→1.4k、budget 0.9k→0.7k，合计 18.3k→14.0k（−23%）。transport 的 prompt 增加 15%，因为新增了并行查询流程和返程时刻约束，换来了更少的 LLM 轮次和更稳定的质量。
+
+逐角色开启思考的对照（同一查询、low 档）：
+
+| 开启思考的角色 | 总 token | 端到端 | 评分 / 景点 |
+|---|---:|---:|---|
+| 全关（run24 基线） | 87.8k | 74.1s | 99 / 7 |
+| transport | 84.9k | 143.5s | 96 / 9 |
+| destination | 103.8k | 155.5s | 99 / 9 |
+| orchestrator | 94.4k | 75.3s | 99 / 8 |
+| review + budget | 92.1k | 173.2s | 99 / 9 |
+
+结论：没有任何角色因开启思考而提升评分；review/budget 的思考输出最多、延迟惩罚最大，transport 和 destination 约 2 倍延迟，orchestrator 延迟不变但多 7% token。因此默认全部关闭；确需开启时优先只开 orchestrator。以上为单次运行、景点噪声 0.3，结论是方向性的。
+
+另一次基线运行（run26）因 transport 选到 07:01 的返程、最后一天无法安排，评分只有 83 (B)；在 transport prompt 中加入「返程优先 14:00 之后」后，run27 恢复到 99 (A)。返程时刻对质量影响很大，已作为固定约束保留。
+
+```bash
+npm run analyze -- <会话id>                     # 不传 id 时分析最近一次非 mock 会话
+npm run stats -- output/e2e-batch-run*.log      # 分环节耗时 (研究分支/逐天/收尾/编排者), 多次运行汇总
+npm run eval -- output/e2e-batch-run*.log       # 行程质量评测打分, 见 docs/evaluation.md
+npm run tokens -- sessions/<id>.json            # 按 agent 统计 token 消耗
+```
 
 ## 速度/质量档位
 

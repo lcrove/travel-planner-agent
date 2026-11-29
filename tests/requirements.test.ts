@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { checkReadiness, detectUnstated } from "../src/core/requirements.js";
+import { checkReadiness, detectUnstated, extractOrigin } from "../src/core/requirements.js";
 import { resolveDate } from "../src/tools/dates.js";
 
 // 2026-11-28 是周六
@@ -62,6 +62,14 @@ test("推测检测: 用户明确给出的信息不被标记", () => {
 		detectUnstated({ origin: "上海市", destination: "南京", startDate: "2026-12-20", endDate: "2026-12-22", travelers: 2, budget: 4000, preferences: ["历史", "美食"] }, text),
 		[],
 	);
+});
+
+test("出发地兜底: 只提取用户原话里明确的 '从X...'", () => {
+	assert.equal(extractOrigin("12月5日到7日, 2个人从上海去杭州玩3天"), "上海");
+	assert.equal(extractOrigin("从上海市出发, 去杭州"), "上海市");
+	assert.equal(extractOrigin("我们一家从北京飞到三亚"), "北京");
+	assert.equal(extractOrigin("从家里出发去杭州"), undefined);
+	assert.equal(extractOrigin("明天去杭州玩"), undefined);
 });
 
 test("委派前检查: 缺必填项或有未确认推测时拒绝", () => {

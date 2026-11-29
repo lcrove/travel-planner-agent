@@ -28,7 +28,7 @@
 | `batch`（默认） | 68–112s，均值约 97s | 8–11 |
 | `step`（balanced） | 约 510s | 9 |
 
-耗时随模型、网络与外部服务状态波动；详细的优化过程见 [docs/optimization-log.md](docs/optimization-log.md)。
+耗时随模型、网络与外部服务状态波动。同一 3 天查询的 token 消耗约 **83–96k（均值约 89k）**，精简前约 110k，明细可用 `npm run tokens` 查看；优化过程见 [docs/optimization-log.md](docs/optimization-log.md)。
 
 ## 快速开始
 
@@ -171,7 +171,7 @@ npm run web:mock  # 离线演示
 
 ### 模型思考
 
-部分模型默认开启深度思考，会显著增加延迟。本项目默认关闭，并按 `LLM_BASE_URL` 自动识别参数格式。可用 `LLM_THINKING`（总调度）或 `SUBAGENT_THINKING`（专家）开启，取值为 `off|minimal|low|medium|high`；格式识别不对时用 `LLM_THINKING_FORMAT` 手动指定。
+部分模型默认开启深度思考，会显著增加延迟。本项目默认关闭，并按 `LLM_BASE_URL` 自动识别参数格式。可用 `LLM_THINKING`（总调度）或 `SUBAGENT_THINKING`（专家）开启，取值为 `off|minimal|low|medium|high`；也可用 `SUBAGENT_THINKING_<ID>` 逐个专家覆盖（如 `SUBAGENT_THINKING_TRANSPORT=low`）。实测开启思考未提升行程评分、延迟增加约 1–2 倍，因此默认保持关闭；格式识别不对时用 `LLM_THINKING_FORMAT` 手动指定。
 
 ## 项目结构
 
@@ -202,6 +202,7 @@ npm run e2e                                  # 真实模型端到端测试
 npm run e2e -- --timeout 600 --query "..."   # 自定义时长和请求
 npm run eval -- output/e2e-batch-run*.log    # 行程质量评分
 npm run stats -- output/e2e-batch-run*.log   # 分环节耗时统计
+npm run tokens -- sessions/<id>.json         # 按 agent 统计 token 消耗
 ```
 
 `npm run e2e` 的报告包含整体结果、各 agent 耗时与工具调用、schema 校验、预算核算和问题清单，写到 `output/e2e-report-*.md`。

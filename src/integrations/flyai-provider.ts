@@ -118,6 +118,42 @@ function structuredItems(out: string, keys: string[]): Record<string, unknown>[]
 	}
 }
 
+/**
+ * 机票/火车票结果的 JSON 冗余字段很多 (站点编码、城市编码、周几、图片等)。
+ * 压成每行一个方案, 只保留车次/航班、站点、时刻、时长、价格和预订链接。
+ */
+function formatTransportItems(out: string, maxItems = 8): string | undefined {
+	try {
+		const list = (JSON.parse(out) as { data?: { itemList?: unknown[] } }).data?.itemList;
+		if (!Array.isArray(list) || list.length === 0) return undefined;
+		const lines: string[] = [];
+		for (const item of list.slice(0, maxItems) as Record<string, any>[]) {
+			const journeys = Array.isArray(item.journeys) ? item.journeys : [];
+			const segments = journeys.flatMap((j: any) => (Array.isArray(j?.segments) ? j.segments : []));
+			if (!segments.length) continue;
+			const transfer = journeys.length === 1 && journeys[0]?.journeyType ? `, ${journeys[0].journeyType}` : "";
+			const legs = segments.map((s: any) => {
+				const no = s.marketingTransportNo ?? s.flightNo ?? s.transportNo ?? s.trainNo ?? "";
+				const dep = s.depStationName ?? s.depAirportName ?? s.depCityName ?? "";
+				const arr = s.arrStationName ?? s.arrAirportName ?? s.arrCityName ?? "";
+				const depAt = s.depDateTime ?? s.depTime ?? "";
+				const arrAt = s.arrDateTime ?? s.arrTime ?? "";
+				const dur = s.duration ? (/^\d+$/.test(String(s.duration)) ? `${s.duration}分` : String(s.duration)) : "";
+				const seat = s.seatClassName ? ` ${s.seatClassName}` : "";
+				return `${no}${seat} ${dep} ${depAt} → ${arr} ${arrAt}${dur || transfer ? ` (${[dur, transfer.replace(/^, /, "")].filter(Boolean).join(", ")})` : ""}`.trim();
+			});
+			const price = item.price ?? item.totalPrice ?? "";
+			const url = item.jumpUrl ?? "";
+			lines.push(`- ${legs.join(" / ")}${price ? ` | ¥${price}` : ""}${url ? ` | ${url}` : ""}`);
+		}
+		if (!lines.length) return undefined;
+		if (list.length > maxItems) lines.push(`…(共 ${list.length} 条, 已列前 ${maxItems} 条)`);
+		return lines.join("\n");
+	} catch {
+		return undefined;
+	}
+}
+
 /** camelCase 参数 -> CLI 的 --kebab-case 选项 */
 function toCliArgs(params: Record<string, unknown>): string[] {
 	const args: string[] = [];
@@ -178,7 +214,8 @@ export class FlyaiCliProvider implements ToolProvider {
 			execute: async (_id, params, signal) => {
 				const out = (await this.run([c.command, ...toCliArgs(params as Record<string, unknown>)], signal)).trim();
 				if (out.startsWith("Error")) throw new Error(out.slice(0, 500));
-				const text = compactText(out, { maxChars: this.maxResultChars, maxArrayItems: 8, dropKeys: DROP_KEYS });
+				const compact = () => compactText(out, { maxChars: this.maxResultChars, maxArrayItems: 8, dropKeys: DROP_KEYS });
+				const text = c.command === "search-flight" || c.command === "search-train" ? (formatTransportItems(out) ?? compact()) : compact();
 				// 给 LLM 的文本会截断 (最多 8 条); 代码直接调用时从 details.items 读取完整列表 (只留结构化字段)
 				return { content: [{ type: "text", text }], details: { provider: prefix, command: c.command, items: STRUCTURED_KEYS[c.command] ? structuredItems(out, STRUCTURED_KEYS[c.command]!) : undefined } };
 			},

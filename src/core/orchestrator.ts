@@ -4,7 +4,7 @@ import { getApiKey, thinking } from "../config.js";
 import { renderPrompt } from "../prompts/index.js";
 import { bus } from "./events.js";
 import { MemoryPoiCache, type PoiCache } from "./poi-cache.js";
-import { checkReadiness, detectUnstated, dropStatedDateAssumptions, FIELD_LABELS, type RequestField } from "./requirements.js";
+import { checkReadiness, detectUnstated, dropStatedDateAssumptions, extractOrigin, FIELD_LABELS, type RequestField } from "./requirements.js";
 import { RoutePlanner, type PlanStepResult } from "./route-planner.js";
 import { newSessionId, SESSION_VERSION, type SessionSnapshot, type SessionStore } from "./session.js";
 import { runSubAgent, type SubAgentSpec } from "./sub-agent.js";
@@ -37,6 +37,8 @@ export class TravelOrchestrator {
 	private webSearches = 0;
 	private readonly toolSignatures = new Map<string, number>();
 	private turns = 0;
+	/** 连续失败的 plan_step 次数; 防止子 agent 配置错误时无限重试烧 token */
+	private planStepFailures = 0;
 	/** 本轮最后一个 plan_step 结果; done 时直接输出它生成的最终方案 */
 	private lastPlanResult?: PlanStepResult;
 
@@ -95,8 +97,11 @@ export class TravelOrchestrator {
 			if (e.type === "tool_execution_end") {
 				const error = e.isError ? (e.result?.content ?? []).map((c: { text?: string }) => c.text ?? "").join("").slice(0, 200) : undefined;
 				bus.emitEvent({ type: "tool_result", agent: "orchestrator", tool: e.toolName, isError: e.isError, error, id: e.toolCallId });
-				// plan_step 可能跑很久; 每步结束立即落盘, 崩溃后可以从 plan.phase 继续
-				if (e.toolName === "plan_step" && !e.isError) void this.save().catch(() => {});
+				if (e.toolName === "plan_step") {
+					this.planStepFailures = e.isError ? this.planStepFailures + 1 : 0;
+					// plan_step 可能跑很久; 每步结束立即落盘, 崩溃后可以从 plan.phase 继续
+					if (!e.isError) void this.save().catch(() => {});
+				}
 			}
 		});
 	}
@@ -111,6 +116,7 @@ export class TravelOrchestrator {
 		this.webSearches = 0;
 		this.toolSignatures.clear();
 		this.turns = 0;
+		this.planStepFailures = 0;
 		this.lastPlanResult = undefined;
 		bus.emitEvent({ type: "run_status", status: "running" });
 		try {
@@ -221,6 +227,13 @@ export class TravelOrchestrator {
 	 */
 	private beforeToolCall(name: string, args: unknown): { block: true; reason: string } | undefined {
 		this.toolCalls++;
+		// plan_step 连续失败通常意味着配置/外部服务问题, 继续重试只会重复烧 token
+		if (name === "plan_step" && this.planStepFailures >= 3) {
+			return {
+				block: true,
+				reason: `plan_step 已连续失败 ${this.planStepFailures} 次。请停止重试, 用简洁消息告诉用户当前无法完成规划及原因 (不要暴露内部堆栈); 用户确认后再检查配置或调用 reset_plan。`,
+			};
+		}
 		if (this.toolCalls > MAX_ORCHESTRATOR_TOOL_CALLS) {
 			return {
 				block: true,
@@ -322,6 +335,12 @@ export class TravelOrchestrator {
 					this.state.unmarkAssumed();
 				}
 
+				// 出发地是交通规划的必填项; 模型偶尔会漏传用户原话里已明确给出的出发地
+				if (patch.origin === undefined && !this.state.request.origin) {
+					const inferred = extractOrigin(userText);
+					if (inferred) patch.origin = inferred;
+				}
+
 				// 日期不能直接用过去的年份; 模型经常把 "12月5日" 写成 2025-12-05。
 				// 这里强制它先用 resolve_date 解析, 避免 transport 按错误年份查票。
 				const nextStart = patch.startDate ?? this.state.request.startDate;
@@ -330,7 +349,7 @@ export class TravelOrchestrator {
 				for (const date of [nextStart, nextEnd]) {
 					if (date && /^\d{4}-\d{2}-\d{2}$/.test(date) && date < today) {
 						throw new Error(
-							`日期 ${date} 已经过去。请先用 resolve_date 解析用户说的日期 (例如 "12月5日" → 当前年份的 12-05), 再向用户确认; 不要直接使用过去的年份。`,
+							`日期 ${date} 已经过去, 本次所有字段都没有保存。请先用 resolve_date 解析用户说的日期 (例如 "12月5日" → 当前年份的 12-05), 然后重新调用 update_trip_request 并**一次传全**所有已知字段 (出发地/目的地/日期/人数/预算/偏好)。`,
 						);
 					}
 				}
@@ -351,7 +370,7 @@ export class TravelOrchestrator {
 				this.state.unmarkAssumed(fields.filter((f) => !unstated.has(f))); // 用户明确给出的覆盖旧推测
 				this.state.markAssumed([...unstated], turn);
 
-				const readiness = checkReadiness(this.state.request, this.state.assumed);
+				const readiness = checkReadiness(this.state.request, this.state.assumed, "transport");
 				return {
 					request: this.state.request,
 					assumed: this.state.assumed.map((f) => FIELD_LABELS[f as RequestField] ?? f),
@@ -449,6 +468,7 @@ export class TravelOrchestrator {
 				this.routePlanner.reset();
 				this.state.plan = undefined;
 				this.lastPlanResult = undefined;
+				this.planStepFailures = 0;
 				const clear: SectionKey[] = ["destination", "itinerary", "budget", "review", "accommodation"];
 				if (scope === "all") clear.push("transport");
 				for (const k of clear) {

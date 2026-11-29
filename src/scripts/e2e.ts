@@ -10,6 +10,7 @@
  *   - 问题清单
  */
 import "dotenv/config";
+import { existsSync } from "node:fs";
 import { mkdir, writeFile } from "node:fs/promises";
 import { join, resolve } from "node:path";
 import { Value } from "typebox/value";
@@ -22,6 +23,7 @@ import { SessionStore } from "../core/session.js";
 import type { SectionKey } from "../core/trip-state.js";
 import { ToolRegistry } from "../integrations/registry.js";
 import { LOCAL_TOOLS } from "../tools/local.js";
+import { renderTokenTable, summarizeSession } from "./token-usage.js";
 
 const argv = process.argv.slice(2);
 const arg = (flag: string) => {
@@ -222,6 +224,15 @@ if (budget) {
 			.join(" · "),
 	);
 }
+
+let tokenSection = "";
+try {
+	const sessionPath = resolve(process.cwd(), "sessions", `${orchestrator.sessionId}.json`);
+	if (existsSync(sessionPath)) tokenSection = renderTokenTable(summarizeSession(sessionPath));
+} catch {
+	/* token 统计失败不影响测试报告 */
+}
+push("", "## Token 消耗", tokenSection || "(无数据)");
 
 push("", "## 最终回复", finalText ? `${finalText.length} 字` : "(无)", "");
 if (outcome === "completed" && finalText.length < 200) issues.push("最终回复过短");
