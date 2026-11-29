@@ -1,0 +1,40 @@
+{
+  "name": "travel-planner-agent",
+  "version": "0.1.0",
+  "private": true,
+  "description": "基于 pi agent + LangGraph 的旅游规划 multi-agent 骨架",
+  "type": "module",
+  "scripts": {
+    "start": "tsx src/index.ts",
+    "mock": "tsx src/index.ts --mock",
+    "typecheck": "tsc --noEmit",
+    "tools": "tsx src/scripts/check-tools.ts",
+    "test": "tsx --test tests/*.test.ts",
+    "e2e": "tsx src/scripts/e2e.ts",
+    "analyze": "tsx src/scripts/analyze-session.ts",
+    "web": "tsx src/web/server.ts",
+    "web:mock": "tsx src/web/server.ts --mock",
+    "stats": "tsx src/scripts/phase-stats.ts",
+    "eval": "tsx src/scripts/evaluate.ts"
+  },
+  "engines": {
+    "node": ">=20"
+  },
+  "dependencies": {
+    "@amap/amap-maps-mcp-server": "^0.0.8",
+    "@fly-ai/flyai-cli": "^1.0.16",
+    "@langchain/core": "^1.5.1",
+    "@langchain/langgraph": "^1.7.5",
+    "@mariozechner/pi-agent-core": "^0.73.0",
+    "@mariozechner/pi-ai": "^0.73.0",
+    "@modelcontextprotocol/sdk": "^1.32.2",
+    "12306-mcp": "^0.3.10",
+    "dotenv": "^18.0.10",
+    "typebox": "^1.4.7"
+  },
+  "devDependencies": {
+    "@types/node": "^26.6.11",
+    "tsx": "^4.23.15",
+    "typescript": "^7.0.2"
+  }
+}
