@@ -93,7 +93,7 @@ export function analyzeRun(logPath: string): PhaseRow {
 		const end = Math.max(...xs.map((x) => x.at));
 		return { start, end, ms: end - start };
 	};
-	const RESEARCH = new Set(["飞猪景点检索", "选择酒店", "酒店检索 (按景点片区)", "交通规划", "候选景点池", "候选景点坐标解析", "大景区出入口", "酒店重排 (按候选景点)", "候选景点批量地理编码"]);
+	const RESEARCH = new Set(["飞猪景点检索", "选择酒店", "酒店检索 (按景点片区)", "交通检索 (代码)", "交通选择 (代码检索)", "交通规划", "候选景点池", "候选景点坐标解析", "大景区出入口", "酒店重排 (按候选景点)", "候选景点批量地理编码"]);
 	const research = span((s) => RESEARCH.has(s.action));
 	const daySteps = steps.filter((s) => /^第\d+天 代码排程$/.test(s.action));
 	const budgetSpan = span((s) => s.action === "最终预算审计");
@@ -113,7 +113,7 @@ export function analyzeRun(logPath: string): PhaseRow {
 		startup,
 		requirement,
 		research: research.ms,
-		transport: byAction("交通规划"),
+		transport: byAction("交通规划") + byAction("交通检索 (代码)") + byAction("交通选择 (代码检索)"),
 		// 酒店检索计时从分支开始 (含等待共享景点检索) 到列表返回
 		hotel: byAction("酒店检索 (按景点片区)") + byAction("选择酒店"),
 		candidates: poiSearch + candidatesLlm + byAction("候选景点坐标解析") + byAction("大景区出入口"),

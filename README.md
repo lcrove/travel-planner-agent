@@ -25,10 +25,10 @@
 
 | 流水线 | 耗时 | 景点数 |
 |---|---:|---:|
-| `batch`（默认） | 68–112s，均值约 97s | 8–11 |
+| `batch`（默认） | 62–69s | 8–10 |
 | `step`（balanced） | 约 510s | 9 |
 
-耗时随模型、网络与外部服务状态波动。同一 3 天查询的 token 消耗约 **83–96k（均值约 89k）**，精简前约 110k，明细可用 `npm run tokens` 查看；优化过程见 [docs/optimization-log.md](docs/optimization-log.md)。
+耗时随模型、网络与外部服务状态波动。同一 3 天查询的 token 消耗约 **50–63k（均值约 57k）**，相比初版约 110k 降低约 48%，明细可用 `npm run tokens` 查看；优化过程见 [docs/optimization-log.md](docs/optimization-log.md)。
 
 ## 快速开始
 
@@ -166,6 +166,7 @@ npm run web:mock  # 离线演示
 > 上表耗时是 `step` 模式数据；`batch` 模式整体快约 80%。
 
 - `TRAVEL_PLAN_MODE=batch|step`：选择流水线，默认 `batch`；已开始的会话沿用创建时的模式。
+- `TRAVEL_TRANSPORT_LOOKUP=1`：交通列表模式（默认）。代码先并行查飞猪车次/航班和 12306 余票，LLM 只从列表挑选；设为 `0` 回退到带工具的交通 agent。代码查不到足够选项时也会自动回退。
 - `TRAVEL_PLAN_NOISE=0~1`：景点选取噪声，默认 `0.3`，`0` 为完全确定。
 - `TRAVEL_PLAN_SEED=<seed>`：固定种子复现某次规划（种子记录在会话 `plan.seed`）。
 
@@ -179,7 +180,7 @@ npm run web:mock  # 离线演示
 src/
   index.ts          CLI 入口
   config.ts         模型与运行参数
-  core/             编排、LangGraph 路线图、代码排程、共享状态、会话
+  core/             编排、LangGraph 路线图、代码排程、交通列表检索、共享状态、会话
   agents/           专家注册表
   prompts/          提示词模板 (Markdown)
   integrations/     MCP / 飞猪接入、限流与结果裁剪

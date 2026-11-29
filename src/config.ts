@@ -154,6 +154,13 @@ export type PlanMode = "batch" | "step";
 export const planMode: PlanMode = process.env.TRAVEL_PLAN_MODE === "step" ? "step" : "batch";
 
 /**
+ * 交通列表模式 (默认开启): 代码先并行查两端车次/航班和 12306 余票, LLM 只从列表挑选 (1 轮、不调用工具)。
+ * 代码查不到足够选项时自动回退到带工具的交通 agent。
+ * TRAVEL_TRANSPORT_LOOKUP=0 强制使用旧的 agent 模式。
+ */
+export const transportLookup = process.env.TRAVEL_TRANSPORT_LOOKUP !== "0";
+
+/**
  * 景点选取的噪声强度 (0~1, 默认 0.3): 打乱检索类别/候选顺序、偶尔加一个探索类别、排程打分加抖动,
  * 让同一目的地多次规划结果不完全相同。0 = 完全确定。TRAVEL_PLAN_SEED 可固定种子复现。
  */

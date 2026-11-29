@@ -11,7 +11,7 @@ import { resolve } from "node:path";
 import { Annotation, END, START, StateGraph, type LangGraphRunnableConfig } from "@langchain/langgraph";
 import type { AgentTool } from "@mariozechner/pi-agent-core";
 import type { Model, TSchema } from "@mariozechner/pi-ai";
-import { planMode, planNoise, planProfile, type PlanMode } from "../config.js";
+import { planMode, planNoise, planProfile, transportLookup, type PlanMode } from "../config.js";
 import { computeDateRange } from "../tools/local.js";
 import {
 	addMinutes,
@@ -77,6 +77,15 @@ import {
 } from "./schemas.js";
 import type { SubmissionSpec, SubAgentSpec } from "./sub-agent.js";
 import { runSubAgent } from "./sub-agent.js";
+import {
+	fromFliggyItems,
+	mergeTransportOptions,
+	parseRailTickets,
+	parseStationCodes,
+	renderTransportLookupTask,
+	selectOptionsForPrompt,
+	type TransportOption,
+} from "./transport-lookup.js";
 import {
 	computeBudget,
 	renderBudgetTable,
@@ -403,10 +412,13 @@ export class RoutePlanner {
 		return { result: this.progress(state, `交通已确定: 去程 ${t.outbound.number} ${t.outbound.from}→${t.outbound.to} ${hhmm(t.outbound.arriveAt)}`) };
 	}
 
-	/** 交通规划师查往返大交通并写入 transport 分区 */
+	/** 交通规划师查往返大交通并写入 transport 分区; 默认代码先检索、LLM 只从列表挑选 */
 	private async runTransport(signal?: AbortSignal): Promise<TransportDataT> {
 		const state = this.state;
 		const spec = this.spec("transport");
+		// 代码检索两端车次/航班 + 12306 余票; 失败或选项不足时回退到带工具的 agent
+		const lookup = transportLookup ? await this.lookupTransport(state, signal) : undefined;
+		const allOptions = lookup ? [...lookup.outbound, ...lookup.ret] : [];
 		let transport: TransportDataT | undefined;
 		const submission = this.submission<TransportDataT>("transport", TransportData, (st, summary, data) => {
 			const dateOf = (dt: string) => dt.slice(0, 10);
@@ -418,14 +430,101 @@ export class RoutePlanner {
 			if (end && data.return && dateOf(data.return.departAt) !== end) {
 				throw new Error(`返程发车日期 ${dateOf(data.return.departAt)} 与行程结束日期 ${end} 不符; 请按行程日期重新查询。`);
 			}
+			// 列表模式: 代码补齐模型省略的余票/预订链接/座席 (价格已在 schema 中要求必填)
+			if (lookup) {
+				const enrich = (seg: TransportDataT["outbound"] | undefined) => {
+					if (!seg) return;
+					const number = seg.number.toUpperCase();
+					const date = seg.departAt.slice(0, 10);
+					const m =
+						allOptions.find((o) => o.number.toUpperCase() === number && o.departAt.slice(0, 10) === date) ??
+						allOptions.find((o) => o.number.toUpperCase() === number);
+					if (!m) return;
+					if (!seg.availability) seg.availability = m.availability;
+					if (!seg.seatClass) seg.seatClass = m.seatClass;
+					if (!seg.bookingUrl) seg.bookingUrl = m.bookingUrl ?? (m.source === "12306" ? "https://www.12306.cn/index/" : undefined);
+				};
+				enrich(data.outbound);
+				enrich(data.return);
+				for (const alt of data.alternatives ?? []) enrich(alt);
+			}
 			transport = data;
 			st.write("transport", "transport", summary, data);
 			return summary;
 		});
-		await this.runLogged(state, spec, this.transportTask(state), { action: "交通规划" }, submission, signal);
+		const task = lookup
+			? renderTransportLookupTask(state.request, selectOptionsForPrompt(lookup.outbound, "out"), selectOptionsForPrompt(lookup.ret, "ret"))
+			: this.transportTask(state);
+		// 列表模式不需要任何外部工具: 去掉工具 schema, 既省 token, 也避免模型误调用
+		const runSpec = lookup ? { ...spec, tools: [] } : spec;
+		await this.runLogged(state, runSpec, task, { action: lookup ? "交通选择 (代码检索)" : "交通规划" }, submission, signal, lookup ? { maxToolCalls: 0 } : undefined);
 		const t = transport;
 		if (!t) throw new Error("交通规划师没有提交有效方案");
 		return t;
+	}
+
+	/**
+	 * 列表模式的代码检索:
+	 *   飞猪去程/返程 (火车 + 航班) + 12306 站码并行 → 12306 两端余票并行 → 合并去重。
+	 * 只接受单段直达; 任一端少于 2 个选项时返回 undefined, 回退到带工具的交通 agent。
+	 */
+	private async lookupTransport(state: TripState, signal?: AbortSignal): Promise<{ outbound: TransportOption[]; ret: TransportOption[] } | undefined> {
+		const r = state.request;
+		if (!r.origin || !r.destination || !r.startDate || !r.endDate) return undefined;
+		const t0 = Date.now();
+		const counter = { n: 0 };
+		// 两端各自限定出发时段, 避免默认排序 (以及 12306 的 3000 字截断) 只剩下清晨车次
+		const OUT_HOURS = { start: 6, end: 12 };
+		const RET_HOURS = { start: 15, end: 23 };
+		const train = (origin: string, destination: string, depDate: string, hours: { start: number; end: number }) =>
+			this.callToolResult(
+				"fliggy__search_train",
+				{ origin, destination, depDate, journeyType: 1, sortType: 6, depHourStart: hours.start, depHourEnd: hours.end },
+				signal,
+				counter,
+			);
+		const flight = (origin: string, destination: string, depDate: string, hours: { start: number; end: number }) =>
+			this.callToolResult("fliggy__search_flight", { origin, destination, depDate, journeyType: 1, depHourStart: hours.start, depHourEnd: hours.end }, signal, counter);
+
+		const [trainOut, trainRet, flightOut, flightRet, codeText] = await Promise.all([
+			train(r.origin, r.destination, r.startDate, OUT_HOURS),
+			train(r.destination, r.origin, r.endDate, RET_HOURS),
+			flight(r.origin, r.destination, r.startDate, OUT_HOURS),
+			flight(r.destination, r.origin, r.endDate, RET_HOURS),
+			this.callTool("rail12306__get-station-code-of-citys", { citys: `${r.origin}|${r.destination}` }, signal, counter),
+		]);
+		const items = (res: { details?: unknown } | undefined) => fromFliggyItems((res?.details as { items?: unknown[] } | undefined)?.items);
+
+		// 12306 余票: 有站码时并行查两端, 用 G 字头; 失败则只用飞猪结果
+		let railOut: TransportOption[] = [];
+		let railRet: TransportOption[] = [];
+		const codes = parseStationCodes(codeText, r.origin, r.destination);
+		if (codes.from && codes.to && codes.from !== codes.to) {
+			const tickets = (date: string, fromStation: string, toStation: string, hours: { start: number; end: number }) =>
+				this.callTool(
+					"rail12306__get-tickets",
+					{ date, fromStation, toStation, trainFilterFlags: "G", sortFlag: "startTime", earliestStartTime: hours.start, latestStartTime: hours.end },
+					signal,
+					counter,
+				);
+			const [outText, retText] = await Promise.all([
+				tickets(r.startDate, codes.from, codes.to, OUT_HOURS),
+				tickets(r.endDate, codes.to, codes.from, RET_HOURS),
+			]);
+			railOut = parseRailTickets(outText, r.startDate);
+			railRet = parseRailTickets(retText, r.endDate);
+		}
+
+		const outbound = mergeTransportOptions(items(trainOut), items(flightOut), railOut);
+		const ret = mergeTransportOptions(items(trainRet), items(flightRet), railRet);
+		this.logPlannerRun(
+			"交通检索 (代码)",
+			`去程 ${outbound.length} 个选项, 返程 ${ret.length} 个${codes.from && codes.to ? ` (12306 ${railOut.length}/${railRet.length})` : " (无 12306 站码)"}`,
+			counter.n,
+			Date.now() - t0,
+		);
+		if (outbound.length < 2 || ret.length < 2) return undefined;
+		return { outbound, ret };
 	}
 
 	private clearDerivedSections(state: TripState) {

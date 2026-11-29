@@ -118,40 +118,87 @@ function structuredItems(out: string, keys: string[]): Record<string, unknown>[]
 	}
 }
 
+/** 机票/火车票的 itemList → 结构化选项 (坐标/站点/时刻/价格/直达/预订链接) */
+interface NormalizedTransportItem {
+	mode: "train" | "flight";
+	number: string;
+	from: string;
+	to: string;
+	departAt: string;
+	arriveAt: string;
+	durationMin?: number;
+	price?: number;
+	seatClass?: string;
+	direct: boolean;
+	bookingUrl?: string;
+}
+
+function normalizeTransportItems(out: string): NormalizedTransportItem[] | undefined {
+	try {
+		const list = (JSON.parse(out) as { data?: { itemList?: unknown[] } }).data?.itemList;
+		if (!Array.isArray(list)) return undefined;
+		const items: NormalizedTransportItem[] = [];
+		for (const item of list as Record<string, any>[]) {
+			const journeys = Array.isArray(item.journeys) ? item.journeys : [];
+			const segments = journeys.flatMap((j: any) => (Array.isArray(j?.segments) ? j.segments : []));
+			// 列表模式只接收单段直达; 中转留给 agent 模式
+			if (segments.length !== 1) continue;
+			const s = segments[0];
+			const number = String(s.marketingTransportNo ?? s.flightNo ?? s.transportNo ?? s.trainNo ?? "").trim();
+			const departAt = String(s.depDateTime ?? s.depTime ?? "");
+			const arriveAt = String(s.arrDateTime ?? s.arrTime ?? "");
+			if (!number || !departAt || !arriveAt) continue;
+			const durationRaw = item.totalDuration ?? s.duration;
+			const durationMin =
+				typeof durationRaw === "number"
+					? durationRaw
+					: /^\d+$/.test(String(durationRaw))
+						? Number(durationRaw)
+						: /^(\d{1,2}):(\d{2})$/.test(String(durationRaw))
+							? Number(String(durationRaw).slice(0, 2)) * 60 + Number(String(durationRaw).slice(3, 5))
+							: undefined;
+			const priceRaw = item.price ?? item.ticketPrice ?? item.totalPrice;
+			const price = priceRaw !== undefined && Number.isFinite(Number(priceRaw)) ? Number(priceRaw) : undefined;
+			items.push({
+				mode: String(s.transportType ?? "").includes("飞机") || /航空|航班/.test(String(s.marketingTransportName ?? "")) ? "flight" : "train",
+				number,
+				from: String(s.depStationName ?? s.depAirportName ?? s.depCityName ?? ""),
+				to: String(s.arrStationName ?? s.arrAirportName ?? s.arrCityName ?? ""),
+				departAt,
+				arriveAt,
+				durationMin,
+				price,
+				seatClass: s.seatClassName ? String(s.seatClassName) : undefined,
+				direct: journeys.length === 1 && String(journeys[0]?.journeyType ?? "直达").includes("直达"),
+				bookingUrl: item.jumpUrl ? String(item.jumpUrl) : undefined,
+			});
+		}
+		return items;
+	} catch {
+		return undefined;
+	}
+}
+
 /**
  * 机票/火车票结果的 JSON 冗余字段很多 (站点编码、城市编码、周几、图片等)。
  * 压成每行一个方案, 只保留车次/航班、站点、时刻、时长、价格和预订链接。
  */
 function formatTransportItems(out: string, maxItems = 8): string | undefined {
-	try {
-		const list = (JSON.parse(out) as { data?: { itemList?: unknown[] } }).data?.itemList;
-		if (!Array.isArray(list) || list.length === 0) return undefined;
-		const lines: string[] = [];
-		for (const item of list.slice(0, maxItems) as Record<string, any>[]) {
-			const journeys = Array.isArray(item.journeys) ? item.journeys : [];
-			const segments = journeys.flatMap((j: any) => (Array.isArray(j?.segments) ? j.segments : []));
-			if (!segments.length) continue;
-			const transfer = journeys.length === 1 && journeys[0]?.journeyType ? `, ${journeys[0].journeyType}` : "";
-			const legs = segments.map((s: any) => {
-				const no = s.marketingTransportNo ?? s.flightNo ?? s.transportNo ?? s.trainNo ?? "";
-				const dep = s.depStationName ?? s.depAirportName ?? s.depCityName ?? "";
-				const arr = s.arrStationName ?? s.arrAirportName ?? s.arrCityName ?? "";
-				const depAt = s.depDateTime ?? s.depTime ?? "";
-				const arrAt = s.arrDateTime ?? s.arrTime ?? "";
-				const dur = s.duration ? (/^\d+$/.test(String(s.duration)) ? `${s.duration}分` : String(s.duration)) : "";
-				const seat = s.seatClassName ? ` ${s.seatClassName}` : "";
-				return `${no}${seat} ${dep} ${depAt} → ${arr} ${arrAt}${dur || transfer ? ` (${[dur, transfer.replace(/^, /, "")].filter(Boolean).join(", ")})` : ""}`.trim();
-			});
-			const price = item.price ?? item.totalPrice ?? "";
-			const url = item.jumpUrl ?? "";
-			lines.push(`- ${legs.join(" / ")}${price ? ` | ¥${price}` : ""}${url ? ` | ${url}` : ""}`);
-		}
-		if (!lines.length) return undefined;
-		if (list.length > maxItems) lines.push(`…(共 ${list.length} 条, 已列前 ${maxItems} 条)`);
-		return lines.join("\n");
-	} catch {
-		return undefined;
-	}
+	const items = normalizeTransportItems(out);
+	if (!items?.length) return undefined;
+	const lines = items.slice(0, maxItems).map((o) => {
+		const kind = o.mode === "train" ? "火车" : "航班";
+		return [
+			`- ${o.number} ${kind} ${o.seatClass ?? ""} ${o.from} ${o.departAt} → ${o.to} ${o.arriveAt}`,
+			o.durationMin !== undefined ? `(${o.durationMin}分, ${o.direct ? "直达" : "中转"})` : o.direct ? "(直达)" : "(中转)",
+			o.price !== undefined ? `¥${o.price}/人` : undefined,
+			o.bookingUrl,
+		]
+			.filter(Boolean)
+			.join(" ");
+	});
+	if (items.length > maxItems) lines.push(`…(共 ${items.length} 条, 已列前 ${maxItems} 条)`);
+	return lines.join("\n");
 }
 
 /** camelCase 参数 -> CLI 的 --kebab-case 选项 */
@@ -215,9 +262,17 @@ export class FlyaiCliProvider implements ToolProvider {
 				const out = (await this.run([c.command, ...toCliArgs(params as Record<string, unknown>)], signal)).trim();
 				if (out.startsWith("Error")) throw new Error(out.slice(0, 500));
 				const compact = () => compactText(out, { maxChars: this.maxResultChars, maxArrayItems: 8, dropKeys: DROP_KEYS });
-				const text = c.command === "search-flight" || c.command === "search-train" ? (formatTransportItems(out) ?? compact()) : compact();
+				const isTransport = c.command === "search-flight" || c.command === "search-train";
+				const text = isTransport ? (formatTransportItems(out) ?? compact()) : compact();
 				// 给 LLM 的文本会截断 (最多 8 条); 代码直接调用时从 details.items 读取完整列表 (只留结构化字段)
-				return { content: [{ type: "text", text }], details: { provider: prefix, command: c.command, items: STRUCTURED_KEYS[c.command] ? structuredItems(out, STRUCTURED_KEYS[c.command]!) : undefined } };
+				return {
+					content: [{ type: "text", text }],
+					details: {
+						provider: prefix,
+						command: c.command,
+						items: STRUCTURED_KEYS[c.command] ? structuredItems(out, STRUCTURED_KEYS[c.command]!) : isTransport ? normalizeTransportItems(out) : undefined,
+					},
+				};
 			},
 		};
 	}

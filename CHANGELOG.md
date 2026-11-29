@@ -15,9 +15,11 @@
 
 ### 优化
 
-- **提示词精简**：orchestrator / destination / itinerary / review / budget / sub-agent-system 合计 18,281→13,800 字符（−24%），去掉重复规则和过时说明，不改变状态机约束。
-- **交通工具结果压缩**：飞猪机票/火车票原始 JSON 压成每行一个方案，12306 余票上限 8000→3000 字，通用截断按行边界；transport 工具结果约 28k→9k 字符。同一 3 天查询总 token 110.0k→91.9k（−16%），评分持平。
-- **transport 查询流程**：飞猪去程/返程 + 12306 站码并行，随后 12306 两端余票并行后提交；火车优先 `sortType=8`，避免价格升序筛出大量普速慢车。
+- **提示词精简**：orchestrator / destination / itinerary / review / budget / sub-agent-system / transport 合计 18,281→13,956 字符（−24%），去掉重复规则和过时说明，不改变状态机约束。
+- **交通工具结果压缩**：飞猪机票/火车票原始 JSON 压成每行一个方案，12306 余票上限 8000→3000 字，通用截断按行边界；transport 工具结果约 28k→9k 字符。
+- **交通列表模式**（`src/core/transport-lookup.ts`, `TRAVEL_TRANSPORT_LOOKUP=1`）：代码并行查飞猪去程/返程车次/航班 + 12306 站码/余票，按出发时段过滤、合并去重后压成列表；transport LLM 从 3~5 轮工具调用降为 1 轮挑选（不发送工具 schema），余票/预订链接由代码补齐。代码选项不足时回退到带工具的 agent。
+  - 实测 transport token 33.5k→5.3k（−84%），总 token 88.9k→56.8k（−36%），端到端 77.0s→64.4s，评分 98.7→98.0（A）。相对初版 110.0k 总 token 降低约 48%。见 `docs/optimization-log.md` Round 10。
+- **transport 查询流程**：列表模式按时段过滤（去程 6–12 点、返程 15–23 点），丢弃无票/中转；返程优先 15:00 之后，避免最后一天无法安排。
 - **思考 A/B 结论**：逐角色开启思考均未提升评分，review/budget 延迟惩罚最大；默认保持全部关闭。见 `docs/optimization-log.md` Round 9。
 
 ### 修复
