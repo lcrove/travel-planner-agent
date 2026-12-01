@@ -284,8 +284,8 @@ function respond(ctx: Context) {
 	return fauxAssistantMessage(fauxToolCall("plan_step", {}), { stopReason: "toolUse" });
 }
 
-export function createMockModel(): Model<any> {
+export function createMockModel(responseCount = 500): Model<any> {
 	const faux = registerFauxProvider({ provider: "mock", models: [{ id: "mock-travel" }] });
-	faux.setResponses(Array.from({ length: 500 }, () => (ctx: Context) => respond(ctx)));
+	faux.setResponses(Array.from({ length: Math.max(1, responseCount) }, () => (ctx: Context) => respond(ctx)));
 	return faux.getModel();
 }
