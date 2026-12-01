@@ -9,7 +9,7 @@
  *   GET  /api/sessions      会话列表
  *   POST /api/load          { id }  恢复会话
  *   GET  /api/config        前端配置 (高德 JS API Key 等)
- *   GET  /_AMapService/*    高德 JS API 安全密钥代理: 转发到高德并附加 jscode, 安全密钥不下发浏览器
+ *   GET  /_AMapService/*    高德 JS API 安全密钥代理: 仅 GET、仅白名单路径、仅同源来源、每 IP 限流; 转发时附加 jscode
  *
  * 地图: 前端直接加载高德 JS API 2.0 渲染, 根据 SSE 中的工具调用事件实时绘制路线/地点,
  *       根据 plan 事件 (行程版本) 绘制每日路线并对比变化。
@@ -31,11 +31,33 @@ import { createMockModel } from "../mock/mock-llm.js";
 import { LOCAL_TOOLS } from "../tools/local.js";
 import { STUB_TOOLS } from "../tools/stubs.js";
 import { ItineraryTracker } from "./itinerary-tracker.js";
+import {
+	clientIp,
+	isOriginAllowed,
+	requestOrigin,
+	requestOriginHeader,
+	resolveAmapProxyPath,
+	SlidingWindowRateLimiter,
+} from "./security.js";
 
 const PORT = Number(process.env.WEB_PORT) || 5180;
 const HOST = process.env.WEB_HOST || "127.0.0.1";
 const WEB_ROOT = resolve(process.cwd(), "web");
 const mock = process.argv.includes("--mock");
+
+const positiveInt = (name: string, fallback: number) => {
+	const n = Number(process.env[name]);
+	return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
+};
+const TRUST_PROXY = process.env.WEB_TRUST_PROXY === "1";
+const ALLOWED_ORIGINS = (process.env.WEB_ALLOWED_ORIGINS ?? "")
+	.split(",")
+	.map((s) => s.trim())
+	.filter(Boolean);
+const amapLimiter = new SlidingWindowRateLimiter(
+	positiveInt("AMAP_PROXY_RATE_LIMIT", 300),
+	positiveInt("AMAP_PROXY_RATE_WINDOW_MS", 60_000),
+);
 
 // ---------------- 组装 multi-agent ----------------
 const registry = new ToolRegistry().add(...LOCAL_TOOLS);
@@ -113,13 +135,6 @@ function json(res: ServerResponse, status: number, data: unknown) {
 	res.end(JSON.stringify(data));
 }
 
-/** 浏览器实际访问本站的来源 (兼容反向代理的 X-Forwarded-Proto / Host) */
-function requestOrigin(req: IncomingMessage): string {
-	const proto = String(req.headers["x-forwarded-proto"] ?? "http").split(",")[0].trim();
-	const host = String(req.headers["x-forwarded-host"] ?? req.headers.host ?? `${HOST}:${PORT}`).split(",")[0].trim();
-	return `${proto}://${host}`;
-}
-
 const MIME: Record<string, string> = {
 	".html": "text/html; charset=utf-8",
 	".js": "text/javascript; charset=utf-8",
@@ -189,7 +204,7 @@ const server = createServer(async (req, res) => {
 					amapKey: AMAP_JS_KEY,
 					// 配置了安全密钥时走服务端代理 (推荐); 否则前端不设置安全配置 (仅适用于旧版 Key)
 					// 用请求的 Host 拼代理地址: 容器 / 反向代理 / 自定义端口下浏览器仍能访问
-					amapServiceHost: AMAP_SECURITY_KEY ? `${requestOrigin(req)}/_AMapService` : null,
+					amapServiceHost: AMAP_SECURITY_KEY ? `${requestOrigin(req, `${HOST}:${PORT}`)}/_AMapService` : null,
 				});
 			case "GET /api/health":
 				// 轻量健康检查 (容器 HEALTHCHECK 使用), 不含行程快照
@@ -218,12 +233,30 @@ const server = createServer(async (req, res) => {
  */
 async function proxyAmap(req: IncomingMessage, res: ServerResponse, url: URL) {
 	if (!AMAP_SECURITY_KEY) return json(res, 404, { error: "未配置 AMAP_SECURITY_KEY" });
+	if (req.method !== "GET") {
+		res.setHeader("allow", "GET");
+		return json(res, 405, { error: "method not allowed" });
+	}
+
 	const path = url.pathname.slice("/_AMapService".length);
-	const host = path.startsWith("/v4/map/styles") ? "https://webapi.amap.com" : path.startsWith("/v3/vectormap") ? "https://fmap01.amap.com" : "https://restapi.amap.com";
-	const target = new URL(host + path + url.search);
+	const route = resolveAmapProxyPath(path);
+	if (!route.ok) return json(res, 403, { error: "path not allowed" });
+
+	// 只允许本站页面发起, 防止被第三方页面当作免费高德代理
+	const browserOrigin = requestOriginHeader(req.headers);
+	if (!isOriginAllowed(browserOrigin, ALLOWED_ORIGINS)) return json(res, 403, { error: "origin not allowed" });
+
+	// 每 IP 限流: 地图瓦片/路线请求会突发, 默认 300 次/分钟
+	const ip = clientIp(req, TRUST_PROXY);
+	if (!amapLimiter.allow(ip)) {
+		res.setHeader("retry-after", String(Math.max(1, Math.ceil(amapLimiter.retryAfterMs(ip) / 1000))));
+		return json(res, 429, { error: "请求过于频繁" });
+	}
+
+	const target = new URL(route.host + path + url.search);
 	target.searchParams.set("jscode", AMAP_SECURITY_KEY);
 	try {
-		const upstream = await fetch(target, { method: req.method, signal: AbortSignal.timeout(15_000) });
+		const upstream = await fetch(target, { method: "GET", signal: AbortSignal.timeout(15_000) });
 		const headers: Record<string, string> = { "cache-control": "no-cache" };
 		const type = upstream.headers.get("content-type");
 		if (type) headers["content-type"] = type;

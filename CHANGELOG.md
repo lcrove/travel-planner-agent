@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+### 安全
+
+- **高德代理收紧**：`/_AMapService/*` 现在只允许 GET、只放行地图实际用到的路径（样式/矢量底图/POI/路线/地理编码等），校验 Origin/Referer 为本站，并按 IP 限流（默认 300 次/分钟）；新增 `WEB_ALLOWED_ORIGINS`、`WEB_TRUST_PROXY`、`AMAP_PROXY_RATE_LIMIT` 配置。公网部署需在高德控制台为 JS Key 配置域名白名单。
+
 ## [0.1.0] - 2026-12-02
 
 ### 开源发布

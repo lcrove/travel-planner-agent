@@ -105,6 +105,18 @@ docker compose run --rm travel-planner src/index.ts --mock   # 容器内跑 CLI
 
 首次启动需要连接飞猪 / 12306 / 高德 MCP，通常 10–20 秒后健康检查通过。修改 `.env` 后执行 `docker compose up -d` 重建容器生效（不需要重新 build）。
 
+### 公网部署（当前仅限受控内测）
+
+> [!CAUTION]
+> 当前仍是单用户工具，**没有多会话隔离、账号与配额熔断**。在完成公开发布计划阶段 B 前，请勿直接对公众开放。
+
+若确需在受控环境通过反向代理访问：
+
+- 设置 `WEB_ALLOWED_ORIGINS=https://你的域名`（否则高德代理与写接口只接受本机来源）。
+- 反向代理后设置 `WEB_TRUST_PROXY=1`，并确认代理会覆盖而不是透传客户端传入的 `X-Forwarded-*`。
+- 在高德开放平台为「Web端(JS API)」Key 配置域名白名单。
+- `/_AMapService` 代理已限制为 GET、地图实际用到的路径、同源来源与每 IP 限流；高德控制台的配额与告警仍需单独配置。
+
 ## 使用
 
 ### CLI
