@@ -13,6 +13,8 @@ import type { VisitorSession } from "./session-manager.js";
 export interface QueuedPlan {
 	session: VisitorSession;
 	text: string;
+	/** 提交请求的客户端 IP, 用于按 IP 配额与用量台账 */
+	ip: string;
 }
 
 export type EnqueueResult =
@@ -29,12 +31,15 @@ export interface PlanSchedulerOptions {
 	notify: (session: VisitorSession, position: number, waiting: number) => void;
 	/** 超时回调 (日志用); 调度器随后会调用 session.orchestrator.abort() */
 	onTimeout?: (session: VisitorSession) => void;
+	/** 规划结束 (成功/失败/中止/超时) 时回调, 用于记录用量 */
+	onFinish?: (plan: QueuedPlan, info: { durationMs: number }) => void;
 	onError?: (error: unknown, session: VisitorSession) => void;
 }
 
 interface ActivePlan {
 	timer: NodeJS.Timeout;
 	startedAt: number;
+	plan: QueuedPlan;
 }
 
 export class PlanScheduler {
@@ -66,11 +71,11 @@ export class PlanScheduler {
 		return { position: index + 1, waiting: this.queue.length };
 	}
 
-	enqueue(session: VisitorSession, text: string): EnqueueResult {
+	enqueue(session: VisitorSession, text: string, ip = "unknown"): EnqueueResult {
 		const visitorId = session.visitorId;
 		if (this.isBusy(visitorId)) return { ok: false, reason: "busy" };
 
-		const plan: QueuedPlan = { session, text };
+		const plan: QueuedPlan = { session, text, ip };
 		if (this.active.size < this.options.maxConcurrent) {
 			this.start(plan);
 			return { ok: true, position: 0, waiting: this.queue.length };
@@ -110,7 +115,7 @@ export class PlanScheduler {
 			plan.session.orchestrator.abort();
 		}, this.options.timeoutMs);
 		timer.unref?.();
-		this.active.set(visitorId, { timer, startedAt: Date.now() });
+		this.active.set(visitorId, { timer, startedAt: Date.now(), plan });
 
 		// position=0 通知前端退出排队态
 		this.options.notify(plan.session, 0, this.queue.length);
@@ -125,6 +130,11 @@ export class PlanScheduler {
 		if (!current) return;
 		clearTimeout(current.timer);
 		this.active.delete(visitorId);
+		try {
+			this.options.onFinish?.(current.plan, { durationMs: Date.now() - current.startedAt });
+		} catch (err) {
+			this.options.onError?.(err, current.plan.session);
+		}
 		this.pump();
 	}
 

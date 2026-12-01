@@ -10,6 +10,8 @@
 - **高德代理收紧**：`/_AMapService/*` 现在只允许 GET、只放行地图实际用到的路径（样式/矢量底图/POI/路线/地理编码等），校验 Origin/Referer 为本站，并按 IP 限流（默认 300 次/分钟）；新增 `WEB_ALLOWED_ORIGINS`、`WEB_TRUST_PROXY`、`AMAP_PROXY_RATE_LIMIT` 配置。公网部署需在高德控制台为 JS Key 配置域名白名单。
 - **多会话隔离**：Web 服务用 HttpOnly + SameSite Cookie 标识访客，每个访客独立的 orchestrator、`TravelEventBus`、行程版本 tracker 与 SSE 客户端；事件总线从全局单例改为注入到 `TripState` / `TravelOrchestrator` / 子 agent。会话快照新增 `ownerId`，`/api/sessions`、`/api/load` 按归属过滤，跨访客加载返回 403；空闲 30 分钟与实例上限（默认 100）自动回收。新增 `WEB_SESSION_IDLE_MS`、`WEB_MAX_SESSIONS`、`WEB_COOKIE_SECURE`。附两个访客并发规划的隔离集成测试。
 - **并发与排队**：新增 `PlanScheduler`，全局并发上限默认 2，其余按 FIFO 排队；每个访客同时只能有 1 个规划，重复提交返回 409。排队位置通过 SSE 实时推送，前端显示“排队中，第 N 位”，快照中也包含队列状态。单次规划总超时默认 10 分钟，超时自动中止并释放队列。新增 `MAX_CONCURRENT_PLANS`、`MAX_QUEUED_PLANS`、`PLAN_TIMEOUT_MS`。空闲回收不会误删排队中的会话。
+- **配额与预算熔断**：新增 `QuotaManager`，默认每访客 3 次/天、每 IP 5 次/天，可配置全局每日 token / 费用预算；超限分别返回 429 / 503，预算用尽时打 `[ALERT]` 日志。每次规划结束后把 provider/model/tokens/估算费用写入 `output/usage/usage-<day>.jsonl`，新增 `GET /api/usage`。编排者与子 agent 的 usage（含失败步骤）统一由 `src/core/usage.ts` 汇总。所有 `POST /api/*` 增加每 IP 限流。
+- **配置**：`DAILY_PLANS_PER_VISITOR`、`DAILY_PLANS_PER_IP`、`DAILY_TOKEN_BUDGET`、`DAILY_COST_BUDGET`、`WEB_WRITE_RATE_LIMIT`、`WEB_WRITE_RATE_WINDOW_MS`、`LLM_PRICE_INPUT_PER_MTOK`、`LLM_PRICE_OUTPUT_PER_MTOK`。
 
 ## [0.1.0] - 2026-12-02
 

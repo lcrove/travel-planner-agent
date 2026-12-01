@@ -17,6 +17,7 @@ import type {
 } from "./schemas.js";
 
 import { bus as globalBus, TravelEventBus } from "./events.js";
+import type { UsageTotals } from "./usage.js";
 
 /** 固定活动 (漫展/演唱会/展会): 会作为指定日期的一个固定站点 */
 export interface TripEvent {
@@ -128,6 +129,8 @@ export interface AgentRunLog {
 	llmTurns?: number;
 	toolCalls?: number;
 	toolMs?: number;
+	/** 本次子 agent 的 token / 费用 (失败时也尽量记录) */
+	usage?: UsageTotals;
 }
 
 export interface TripSection<K extends SectionKey = SectionKey> {
