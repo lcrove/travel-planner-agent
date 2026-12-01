@@ -171,6 +171,7 @@ test("两个访客并发规划: 快照/SSE/会话列表互不可见", { timeout:
 			return (await res.json()) as {
 				running: boolean;
 				session: { id: string };
+				runtime?: { status?: string };
 				trip: { plan?: { phase?: string } };
 				transcript: { role: string }[];
 			};
@@ -185,6 +186,7 @@ test("两个访客并发规划: 快照/SSE/会话列表互不可见", { timeout:
 			const s = await snapshot(cookieB);
 			return done(s) ? s : undefined;
 		}, 120_000, "访客 B 规划完成");
+		assert.equal(finalA.runtime?.status, "completed", "正常结束后运行时状态应为 completed");
 
 		// 事件隔离: 两个访客各自收到大量事件, 但每条都只属于自己
 		const idsA = travelSessionIds(streamA.text());

@@ -12,6 +12,16 @@ import type { TripStateJSON } from "./trip-state.js";
 
 export const SESSION_VERSION = 1;
 
+export type RunStatus = "idle" | "running" | "completed" | "aborted" | "error" | "interrupted";
+
+/** 最近一次规划的运行状态; 持久化后用于识别进程重启导致的中断 */
+export interface RunState {
+	status: RunStatus;
+	startedAt?: number;
+	endedAt?: number;
+	error?: string;
+}
+
 export interface SessionSnapshot {
 	version: number;
 	id: string;
@@ -21,6 +31,8 @@ export interface SessionSnapshot {
 	model: { provider: string; id: string };
 	/** 会话归属 (Web 访客 id); 旧版本会话没有此字段 */
 	ownerId?: string;
+	/** 最近一次规划状态; 旧版本会话没有此字段 */
+	runtime?: RunState;
 	messages: AgentMessage[];
 	trip: TripStateJSON;
 }

@@ -22,6 +22,7 @@
 - **备份**：新增 `deploy/backup.sh`，打包 `sessions/` 与 `output/`，默认保留 14 天；新增 [docs/deployment.md](docs/deployment.md) 说明保留期、cron 备份与恢复步骤。
 - **结构化日志**：新增 `src/web/logger.ts`，单行 JSON（`requestId` / `visitorId` / `sessionId` / 状态 / 耗时），自动脱敏 authorization/cookie/password/token/api_key 等字段，长文本截断，日志 IP 打码；`LOG_LEVEL` 与 `WEB_ACCESS_LOG` 可配置。错误统一走 `request_failed` / `plan_failed` / `amap_proxy_failed` 等事件。
 - **错误上报与告警**：可选 `SENTRY_DSN`（动态加载 `@sentry/node`，未安装自动跳过）或 `ERROR_WEBHOOK_URL`（POST 错误摘要，不含请求体/Cookie）；Docker 日志轮转（10MB × 3）；[docs/deployment.md](docs/deployment.md) 增加 UptimeRobot 探活 `/api/health` 与监控建议。
+- **重启恢复**：会话快照新增 `runtime`（idle/running/completed/aborted/error/interrupted）；正常结束先落盘最终状态，进程崩溃遗留的 `running` 在加载时转换为 `interrupted`；优雅退出时主动标记中断。前端显示中断提示与「继续规划」按钮，已完成步骤不丢失。新增 3 个恢复状态单测与集成断言。
 
 ## [0.1.0] - 2026-12-02
 
