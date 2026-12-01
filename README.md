@@ -104,6 +104,7 @@ npm run docker:up         # 等价于 docker compose up -d --build
 - **时区**：默认 `TZ=Asia/Shanghai`（影响“下周五”等相对日期），可用环境变量覆盖。
 - **备份与清理**：`./deploy/backup.sh` 打包 `sessions/` 与 `output/`；`npm run cleanup` 按保留期清理会话、转录与用量台账。详见 [docs/deployment.md](docs/deployment.md)。
 - **发布与回滚**：`./deploy/release.sh` 构建不可变镜像 → 部署 staging 并通过健康检查 → 确认后发布生产；`./deploy/rollback.sh` 回到上一版本。详见 [docs/deployment.md](docs/deployment.md)。
+- **镜像加固**：非 root + 只读根文件系统 + `/tmp` tmpfs + `cap_drop: ALL` + `no-new-privileges` + 资源上限；CI 用 Trivy 扫描 `HIGH/CRITICAL` 镜像漏洞。
 - **常用命令**：
 
 ```bash

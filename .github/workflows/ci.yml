@@ -32,7 +32,7 @@ jobs:
       - run: npm test
 
   docker:
-    name: Docker image build
+    name: Docker build & Trivy scan
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4
@@ -44,6 +44,16 @@ jobs:
         with:
           context: .
           push: false
+          load: true
           tags: travel-planner-agent:ci
           cache-from: type=gha
           cache-to: type=gha,mode=max
+
+      - name: Scan image (Trivy)
+        uses: aquasecurity/trivy-action@0.28.0
+        with:
+          image-ref: travel-planner-agent:ci
+          format: table
+          exit-code: "1"
+          ignore-unfixed: true
+          severity: HIGH,CRITICAL

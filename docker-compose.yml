@@ -14,12 +14,25 @@ services:
       WEB_HOST: 0.0.0.0
       WEB_PORT: ${WEB_PORT:-5180}
       TZ: ${TZ:-Asia/Shanghai}
+      # 只读根文件系统下, 把 HOME 指到 tmpfs
+      HOME: /tmp
     ports:
       - "127.0.0.1:${WEB_PORT:-5180}:${WEB_PORT:-5180}"
     volumes:
       # 会话与步骤日志持久化到宿主机 (升级镜像不丢历史)
       - ./sessions:/app/sessions
       - ./output:/app/output
+    # 容器加固: 非 root (Dockerfile USER node) + 只读根文件系统 + 去掉多余能力
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 512
+    mem_limit: 2g
+    cpus: 2
     restart: unless-stopped
     stop_grace_period: 60s
     # 单行 JSON 日志; 限制单个容器日志占用, 避免长期运行撑满磁盘
@@ -41,12 +54,23 @@ services:
       WEB_HOST: 0.0.0.0
       WEB_PORT: 5180
       TZ: ${TZ:-Asia/Shanghai}
+      HOME: /tmp
     command: ["src/web/server.ts", "--mock"]
     ports:
       - "127.0.0.1:5181:5180"
     volumes:
       - ./sessions:/app/sessions
       - ./output:/app/output
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 256
+    mem_limit: 1g
+    cpus: 1
     restart: unless-stopped
     stop_grace_period: 60s
     logging:
