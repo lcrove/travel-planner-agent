@@ -1,5 +1,5 @@
 {
-  "$comment": "外部能力提供方。type: stdio | http | flyai-cli。字符串中的 ${VAR} 从环境变量读取; requiredEnv 缺失时自动跳过该服务。工具最终命名为 <id>__<原工具名>。rateLimit 为该 provider 所有工具共享的并发/频率限制, 限流类错误 (429 / QPS 超限) 自动指数退避重试; toolTimeoutMs 为单次调用总超时 (含排队与重试)。",
+  "$comment": "外部能力提供方。type: stdio | http | flyai-cli。字符串中的 ${VAR} 从环境变量读取; requiredEnv 缺失时自动跳过该服务。工具最终命名为 <id>__<原工具名>。rateLimit 为该 provider 所有工具共享的并发/频率限制, 限流类错误 (429 / QPS 超限) 自动指数退避重试; toolTimeoutMs 为单次调用总超时 (含排队与重试); cacheTtlMs 为 工具名+参数 维度的共享缓存 TTL (毫秒, 跨访客); circuitBreaker 为连续失败熔断配置。",
   "providers": {
     "amap": {
       "type": "http",
@@ -14,6 +14,7 @@
         "maxRetries": 3
       },
       "toolTimeoutMs": 30000,
+      "cacheTtlMs": 600000,
       "enabled": true,
       "maxResultChars": 3000
     },
@@ -34,6 +35,7 @@
         "maxRetries": 3
       },
       "toolTimeoutMs": 30000,
+      "cacheTtlMs": 600000,
       "enabled": false,
       "maxResultChars": 3000
     },
@@ -47,6 +49,7 @@
         "maxRetries": 2
       },
       "toolTimeoutMs": 45000,
+      "cacheTtlMs": 60000,
       "enabled": true,
       "maxResultChars": 3000
     },
@@ -59,11 +62,16 @@
         "maxRetries": 3
       },
       "toolTimeoutMs": 60000,
+      "cacheTtlMs": 300000,
       "enabled": true,
       "maxResultChars": 5000
     }
   },
   "maxResultChars": 8000,
   "connectTimeoutMs": 20000,
-  "toolTimeoutMs": 60000
+  "toolTimeoutMs": 60000,
+  "circuitBreaker": {
+    "failureThreshold": 5,
+    "cooldownMs": 60000
+  }
 }

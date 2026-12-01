@@ -2,7 +2,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import type { AgentTool } from "@mariozechner/pi-agent-core";
 import { Type } from "@mariozechner/pi-ai";
-import { createLimiter, ToolTimeoutError } from "../src/integrations/guard.js";
+import { countCircuitFailure } from "../src/integrations/circuit.js";
+import { createLimiter, sleep, ToolTimeoutError } from "../src/integrations/guard.js";
 import { ToolRegistry } from "../src/integrations/registry.js";
 import type { ToolProvider } from "../src/integrations/types.js";
 
@@ -122,4 +123,88 @@ test("本地工具 add() 也带默认超时", async () => {
 	reg.defaultTimeoutMs = 100;
 	reg.add(fakeTool("local_hang", () => new Promise(() => {})));
 	await assert.rejects(reg.get("local_hang")!.execute("1", {}), (e: unknown) => e instanceof ToolTimeoutError);
+});
+
+test("共享缓存: 相同参数 (键顺序无关) 命中, 不同参数与过期后重新请求", async () => {
+	let n = 0;
+	const reg = new ToolRegistry();
+	await reg.addProvider(
+		fakeProvider("cache", [fakeTool("cache__query", async () => `v${++n}`)]),
+		1000,
+		{ cacheTtlMs: 80 },
+	);
+	const tool = reg.get("cache__query")!;
+	assert.equal(text(await tool.execute("1", { a: 1, b: 2 })), "v1");
+	assert.equal(text(await tool.execute("2", { b: 2, a: 1 })), "v1", "参数键顺序不同应命中同一缓存");
+	assert.equal(n, 1);
+	assert.equal(reg.stats.get("cache__query")!.cacheHits, 1);
+
+	assert.equal(text(await tool.execute("3", { a: 2 })), "v2", "不同参数不共享");
+	await sleep(100);
+	assert.equal(text(await tool.execute("4", { a: 1, b: 2 })), "v3", "TTL 过期后重新请求");
+});
+
+test("熔断: 连续失败后快速失败, 冷却后恢复", async () => {
+	let fail = true;
+	let n = 0;
+	const reg = new ToolRegistry();
+	await reg.addProvider(
+		fakeProvider("cb", [
+			fakeTool("cb__query", async () => {
+				n++;
+				if (fail) throw new Error("503 upstream unavailable");
+				return "ok";
+			}),
+		]),
+		1000,
+		{ circuitBreaker: { failureThreshold: 2, cooldownMs: 60 } },
+	);
+	const tool = reg.get("cb__query")!;
+	await assert.rejects(tool.execute("1", { q: 1 }), /503/);
+	await assert.rejects(tool.execute("2", { q: 2 }), /503/);
+	assert.equal(reg.status[0]!.status, "degraded", "连续失败后 provider 应标记降级");
+	assert.match(reg.status[0]!.reason ?? "", /熔断/);
+
+	const before = n;
+	await assert.rejects(tool.execute("3", { q: 3 }), /暂不可用/);
+	assert.equal(n, before, "熔断期间不应访问上游");
+
+	await sleep(150); // CircuitBreaker 最小冷却 100ms
+	fail = false;
+	assert.equal(text(await tool.execute("4", { q: 4 })), "ok");
+	assert.equal(reg.status[0]!.status, "connected", "探测成功后恢复");
+});
+
+test("熔断期间仍可使用未过期的缓存结果", async () => {
+	let fail = false;
+	let n = 0;
+	const reg = new ToolRegistry();
+	await reg.addProvider(
+		fakeProvider("cb2", [
+			fakeTool("cb2__query", async () => {
+				n++;
+				if (fail) throw new Error("503");
+				return `v${n}`;
+			}),
+		]),
+		1000,
+		{ cacheTtlMs: 5000, circuitBreaker: { failureThreshold: 1, cooldownMs: 1000 } },
+	);
+	const tool = reg.get("cb2__query")!;
+	assert.equal(text(await tool.execute("1", { city: "杭州" })), "v1");
+
+	fail = true;
+	await assert.rejects(tool.execute("2", { city: "苏州" }), /503/);
+	assert.equal(reg.status[0]!.status, "degraded");
+	const before = n;
+	assert.equal(text(await tool.execute("3", { city: "杭州" })), "v1", "缓存命中不访问上游");
+	assert.equal(n, before);
+});
+
+test("熔断失败判定: 业务错误与主动中止不计入", () => {
+	assert.equal(countCircuitFailure(new Error("参数错误")), false);
+	assert.equal(countCircuitFailure(new Error("aborted")), false);
+	assert.equal(countCircuitFailure(new Error("HTTP 503 Service Unavailable")), true);
+	assert.equal(countCircuitFailure(new Error("请求超时")), true);
+	assert.equal(countCircuitFailure(new ToolTimeoutError("x", 10)), true);
 });

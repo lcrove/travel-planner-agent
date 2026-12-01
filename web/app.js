@@ -476,7 +476,10 @@ function renderProcess() {
 	const ps = ui.snap?.providers ?? [];
 	const specs = ui.snap?.specialists ?? [];
 	const prov = ps.length
-		? `<div class="providers">${ps.map((p) => `<span class="prov ${p.status}" title="${esc(p.reason ?? "")}">${esc(p.id)} <span class="muted">${p.status === "connected" ? `${p.tools.length} 工具` : esc(p.status)}</span></span>`).join("")}</div>`
+		? `<div class="providers">${ps.map((p) => {
+				const label = p.status === "connected" ? `${p.tools.length} 工具` : p.status === "degraded" ? "暂不可用" : p.status;
+				return `<span class="prov ${esc(p.status)}" title="${esc(p.reason ?? "")}">${esc(p.id)} <span class="muted">${esc(label)}</span></span>`;
+			}).join("")}</div>`
 		: `<div class="muted small">无外部服务</div>`;
 	const specHtml = specs.length
 		? `<details class="raw" style="margin-top:10px"><summary>各专家可用工具</summary>${specs.map((s) => `<div class="small" style="margin-top:6px"><b>${esc(s.name)}</b>：<span class="muted">${esc(s.tools.join(", ") || "(无)")}</span></div>`).join("")}</details>`
