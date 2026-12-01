@@ -41,7 +41,14 @@ export class WebSessionManager {
 
 	constructor(
 		private readonly factory: VisitorSessionFactory,
-		private readonly options: { idleMs: number; maxSessions: number },
+		private readonly options: {
+			idleMs: number;
+			maxSessions: number;
+			/** 额外判定会话是否忙 (例如正在排队); 忙时不回收 */
+			isBusy?: (session: VisitorSession) => boolean;
+			/** 回收前回调 (例如从调度队列中移除) */
+			onRemove?: (session: VisitorSession) => void;
+		},
 	) {}
 
 	get size(): number {
@@ -79,7 +86,7 @@ export class WebSessionManager {
 	sweep(now = Date.now()): number {
 		let removed = 0;
 		for (const [id, session] of this.sessions) {
-			if (session.orchestrator.running) continue;
+			if (session.orchestrator.running || this.options.isBusy?.(session)) continue;
 			if (now - session.lastActiveAt < this.options.idleMs) continue;
 			this.remove(id);
 			removed++;
@@ -91,6 +98,7 @@ export class WebSessionManager {
 		const session = this.sessions.get(visitorId);
 		if (!session) return false;
 		this.sessions.delete(visitorId);
+		this.options.onRemove?.(session);
 		void session.orchestrator.save().catch(() => {});
 		for (const client of session.clients) {
 			try {

@@ -3,7 +3,7 @@
  *
  *   GET  /api/events        SSE: 当前访客的 agent 事件 / 黑板变更 / 地图事件 (连接时先推送一次完整快照)
  *   GET  /api/snapshot      当前访客的完整快照 (会话、黑板、对话记录、外部服务、地图状态、行程版本)
- *   POST /api/chat          { text }  发送一条用户消息 (同一访客同一时间只允许一个规划在跑)
+ *   POST /api/chat          { text }  发送一条用户消息 (全局并发上限 + FIFO 排队; 每访客同时只能有 1 个)
  *   POST /api/abort         中止当前访客的规划
  *   POST /api/new           为当前访客新建会话
  *   GET  /api/sessions      当前访客的会话列表
@@ -35,6 +35,7 @@ import { createMockModel } from "../mock/mock-llm.js";
 import { LOCAL_TOOLS } from "../tools/local.js";
 import { STUB_TOOLS } from "../tools/stubs.js";
 import { ItineraryTracker } from "./itinerary-tracker.js";
+import { PlanScheduler } from "./plan-scheduler.js";
 import {
 	clientIp,
 	isDirectLocalRequest,
@@ -67,6 +68,9 @@ const VISITOR_COOKIE = "tp_visitor";
 const VISITOR_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SESSION_IDLE_MS = positiveInt("WEB_SESSION_IDLE_MS", 30 * 60_000);
 const MAX_SESSIONS = positiveInt("WEB_MAX_SESSIONS", 100);
+const MAX_CONCURRENT_PLANS = positiveInt("MAX_CONCURRENT_PLANS", 2);
+const MAX_QUEUED_PLANS = positiveInt("MAX_QUEUED_PLANS", 50);
+const PLAN_TIMEOUT_MS = positiveInt("PLAN_TIMEOUT_MS", 10 * 60_000);
 const amapLimiter = new SlidingWindowRateLimiter(
 	positiveInt("AMAP_PROXY_RATE_LIMIT", 300),
 	positiveInt("AMAP_PROXY_RATE_WINDOW_MS", 60_000),
@@ -113,6 +117,7 @@ function snapshot(session: VisitorSession) {
 		providers: registry.status,
 		specialists: specialists.map((s) => ({ id: s.id, name: s.name, tools: s.tools.map((t) => t.name) })),
 		versions: tracker.versions,
+		queue: scheduler.queueInfo(session.visitorId),
 	};
 }
 
@@ -158,7 +163,27 @@ function createVisitorSession(visitorId: string): VisitorSession {
 	return session;
 }
 
-const manager = new WebSessionManager(createVisitorSession, { idleMs: SESSION_IDLE_MS, maxSessions: MAX_SESSIONS });
+const scheduler = new PlanScheduler({
+	maxConcurrent: MAX_CONCURRENT_PLANS,
+	maxQueued: MAX_QUEUED_PLANS,
+	timeoutMs: PLAN_TIMEOUT_MS,
+	start: (plan) => plan.session.orchestrator.chat(plan.text),
+	notify: (session, position, waiting) => {
+		for (const c of session.clients) {
+			send(c, "travel", { type: "queue", position, waiting, sessionId: session.orchestrator.sessionId });
+		}
+	},
+	onTimeout: (session) =>
+		console.warn(`规划超过 ${Math.round(PLAN_TIMEOUT_MS / 60_000)} 分钟, 已自动中止: ${session.orchestrator.sessionId}`),
+	onError: (err) => console.error("规划失败:", err),
+});
+
+const manager = new WebSessionManager(createVisitorSession, {
+	idleMs: SESSION_IDLE_MS,
+	maxSessions: MAX_SESSIONS,
+	isBusy: (session) => scheduler.isBusy(session.visitorId),
+	onRemove: (session) => scheduler.cancel(session.visitorId),
+});
 
 function broadcastSnapshot(session: VisitorSession) {
 	for (const c of session.clients) send(c, "snapshot", snapshot(session));
@@ -254,20 +279,25 @@ const server = createServer(async (req, res) => {
 				const { text } = await body<{ text?: string }>(req);
 				if (!text?.trim()) return json(res, 400, { error: "消息为空" });
 				if (session.orchestrator.running) return json(res, 409, { error: "正在规划中, 请等待完成或先中止" });
-				// 异步执行, 进度通过 SSE 推送
-				session.orchestrator.chat(text.trim()).catch((err) => console.error("规划失败:", err));
-				return json(res, 202, { ok: true });
+				const queued = scheduler.enqueue(session, text.trim());
+				if (!queued.ok) {
+					const error = queued.reason === "busy" ? "该会话已有规划在运行或排队, 请等待完成或先中止" : "排队人数已满, 请稍后再试";
+					return json(res, queued.reason === "busy" ? 409 : 503, { error });
+				}
+				return json(res, 202, { ok: true, queued: queued.position > 0, position: queued.position, waiting: queued.waiting });
 			}
 			case "POST /api/abort": {
 				const session = sessionFor(visitorId, res);
 				if (!session) return;
-				session.orchestrator.abort();
-				return json(res, 200, { ok: true });
+				const wasRunning = session.orchestrator.running;
+				const state = scheduler.cancel(visitorId);
+				if (wasRunning || state === "active") session.orchestrator.abort();
+				return json(res, 200, { ok: true, aborted: wasRunning || state === "active", dequeued: state === "queued" });
 			}
 			case "POST /api/new": {
 				const session = sessionFor(visitorId, res);
 				if (!session) return;
-				if (session.orchestrator.running) return json(res, 409, { error: "正在规划中" });
+				if (session.orchestrator.running || scheduler.isBusy(visitorId)) return json(res, 409, { error: "正在规划或排队中" });
 				await session.orchestrator.save();
 				session.orchestrator.reset();
 				session.tracker.reset();
@@ -281,7 +311,7 @@ const server = createServer(async (req, res) => {
 			case "POST /api/load": {
 				const session = sessionFor(visitorId, res);
 				if (!session) return;
-				if (session.orchestrator.running) return json(res, 409, { error: "正在规划中" });
+				if (session.orchestrator.running || scheduler.isBusy(visitorId)) return json(res, 409, { error: "正在规划或排队中" });
 				const { id } = await body<{ id?: string }>(req);
 				if (!id) return json(res, 400, { error: "缺少会话 id" });
 				let snap;
@@ -314,6 +344,8 @@ const server = createServer(async (req, res) => {
 					mock,
 					running: running > 0,
 					runningPlans: running,
+					activePlans: scheduler.activeCount,
+					queuedPlans: scheduler.queuedCount,
 					sessions: manager.size,
 					providers: registry.status.map((s) => ({ id: s.id, status: s.status })),
 				});
@@ -383,6 +415,7 @@ async function proxyAmap(req: IncomingMessage, res: ServerResponse, url: URL) {
 server.listen(PORT, HOST, () => {
 	console.log(`🧳 旅游规划 Web UI: http://${HOST}:${PORT}  (model: ${model.provider}/${model.id}${mock ? ", mock" : ""})`);
 	console.log(`   多会话: 每访客独立 orchestrator/事件总线; 空闲 ${Math.round(SESSION_IDLE_MS / 60_000)} 分钟回收, 上限 ${MAX_SESSIONS}`);
+	console.log(`   规划调度: 并发上限 ${MAX_CONCURRENT_PLANS}, 排队上限 ${MAX_QUEUED_PLANS}, 单次超时 ${Math.round(PLAN_TIMEOUT_MS / 60_000)} 分钟`);
 	for (const s of registry.status) console.log(`   ${s.id}: ${s.status}${s.reason ? ` (${s.reason})` : ""}`);
 	console.log(
 		`   高德 JS API: ${AMAP_JS_KEY ? "已配置" : "未配置 AMAP_JS_KEY, 地图不可用"}${AMAP_JS_KEY ? (AMAP_SECURITY_KEY ? " (安全密钥经服务端代理)" : " (未配置 AMAP_SECURITY_KEY, 新版 Key 需要)") : ""}`,
@@ -392,6 +425,7 @@ server.listen(PORT, HOST, () => {
 async function shutdown() {
 	await Promise.all([...manager.all()].map((s) => s.orchestrator.save().catch(() => {})));
 	manager.disposeAll();
+	scheduler.dispose();
 	await registry.close().catch(() => {});
 	process.exit(0);
 }
