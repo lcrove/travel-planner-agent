@@ -25,6 +25,7 @@
     "stats": "tsx src/scripts/phase-stats.ts",
     "tokens": "tsx src/scripts/tokens.ts",
     "eval": "tsx src/scripts/evaluate.ts",
+    "audit": "npm audit --registry=https://registry.npmjs.org",
     "docker:up": "docker compose up -d --build",
     "docker:down": "docker compose down",
     "docker:logs": "docker compose logs -f travel-planner",
@@ -49,5 +50,9 @@
     "@types/node": "^26.6.11",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2"
+  },
+  "overrides": {
+    "cross-spawn": "^7.1.2",
+    "basic-ftp": "^6.2.6"
   }
 }
