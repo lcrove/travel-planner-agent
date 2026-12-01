@@ -6,7 +6,15 @@ import { CircuitBreaker, countCircuitFailure, type CircuitOptions } from "./circ
 import { FlyaiCliProvider } from "./flyai-provider.js";
 import { createLimiter, RATE_LIMIT_ERROR, ToolTimeoutError, withRetry, withTimeout as withToolTimeout, type Limiter } from "./guard.js";
 import { McpProvider } from "./mcp-provider.js";
-import type { IntegrationsConfig, ProviderConfig, ProviderConfigBase, ToolProvider } from "./types.js";
+import type {
+	CircuitBreakerLike,
+	IntegrationsConfig,
+	ProviderConfig,
+	ProviderConfigBase,
+	ToolGuardBackends,
+	ToolProvider,
+	ToolResultCacheLike,
+} from "./types.js";
 
 export const DEFAULT_TOOL_TIMEOUT_MS = 60_000;
 
@@ -30,7 +38,7 @@ interface GuardOptions {
 	providerId?: string;
 	/** >0 时启用共享缓存 */
 	cacheTtlMs?: number;
-	breaker?: CircuitBreaker;
+	breaker?: CircuitBreakerLike;
 }
 
 export interface ProviderStatus {
@@ -51,10 +59,14 @@ export class ToolRegistry {
 	private tools = new Map<string, AgentTool<any>>();
 	private providers: ToolProvider[] = [];
 	/** 所有 provider 共享; key 含工具名, 不会串数据 */
-	private readonly cache = new SharedToolCache();
+	private readonly cache: ToolResultCacheLike;
 	readonly status: ProviderStatus[] = [];
 	readonly stats = new Map<string, ToolStats>();
 	defaultTimeoutMs = DEFAULT_TOOL_TIMEOUT_MS;
+
+	constructor(private readonly backends: ToolGuardBackends = {}) {
+		this.cache = backends.cache ?? new SharedToolCache();
+	}
 
 	/** 直接注册本地工具 (日期、预算计算等), 统一施加默认超时 */
 	add(...tools: AgentTool<any>[]) {
@@ -77,8 +89,16 @@ export class ToolRegistry {
 
 				// 真正访问上游; 缓存在外层, 命中时不会走到这里
 				const runUpstream = async () => {
-					if (opts.breaker && !opts.breaker.canRequest()) {
-						throw new Error(`数据源 ${opts.providerId ?? tool.name} 暂不可用 (连续失败熔断中), 请稍后重试或基于已有信息继续`);
+					if (opts.breaker) {
+						let allowed = true;
+						try {
+							allowed = await opts.breaker.canRequest();
+						} catch {
+							allowed = true; // 熔断后端故障时不要阻塞业务
+						}
+						if (!allowed) {
+							throw new Error(`数据源 ${opts.providerId ?? tool.name} 暂不可用 (连续失败熔断中), 请稍后重试或基于已有信息继续`);
+						}
 					}
 					try {
 						const result = await withToolTimeout(
@@ -95,10 +115,16 @@ export class ToolRegistry {
 							},
 							signal,
 						);
-						opts.breaker?.recordSuccess();
+						await opts.breaker?.recordSuccess();
 						return result;
 					} catch (err) {
-						if (opts.breaker && countCircuitFailure(err)) opts.breaker.recordFailure();
+						if (opts.breaker && countCircuitFailure(err)) {
+							try {
+								await opts.breaker.recordFailure();
+							} catch {
+								/* 熔断后端故障不覆盖原始错误 */
+							}
+						}
 						throw err;
 					}
 				};
@@ -154,29 +180,29 @@ export class ToolRegistry {
 								defaults.circuitBreaker?.cooldownMs ??
 								60_000,
 						};
-			let breaker: CircuitBreaker | undefined;
+			let breaker: CircuitBreakerLike | undefined;
 			if (breakerCfg) {
-				const circuitOptions: CircuitOptions = {
-					...breakerCfg,
-					onStateChange: (state, info) => {
-						if (state === "closed") {
-							status.status = "connected";
-							status.reason = undefined;
-						} else if (state === "open") {
-							status.status = "degraded";
-							status.reason = `连续失败 ${info.failures} 次, 熔断 ${Math.round(breakerCfg.cooldownMs / 1000)}s`;
-						} else {
-							status.status = "degraded";
-							status.reason = "熔断恢复探测中";
-						}
-					},
+				const onStateChange = (state: "closed" | "open" | "half-open", info: { failures: number; openedUntil: number }) => {
+					if (state === "closed") {
+						status.status = "connected";
+						status.reason = undefined;
+					} else if (state === "open") {
+						status.status = "degraded";
+						status.reason = `连续失败 ${info.failures} 次, 熔断 ${Math.round(breakerCfg.cooldownMs / 1000)}s`;
+					} else {
+						status.status = "degraded";
+						status.reason = "熔断恢复探测中";
+					}
 				};
-				breaker = new CircuitBreaker(circuitOptions);
+				breaker = this.backends.createBreaker
+					? this.backends.createBreaker(provider.id, breakerCfg, onStateChange)
+					: new CircuitBreaker({ ...breakerCfg, onStateChange } satisfies CircuitOptions);
 			}
 
+			const limiterOptions = { maxConcurrency: rl?.maxConcurrency ?? 2, minIntervalMs: rl?.minIntervalMs };
 			const guardOpts: GuardOptions = {
 				timeoutMs: cfg.toolTimeoutMs ?? this.defaultTimeoutMs,
-				limiter: rl ? createLimiter({ maxConcurrency: rl.maxConcurrency ?? 2, minIntervalMs: rl.minIntervalMs }) : undefined,
+				limiter: rl ? (this.backends.createLimiter?.(provider.id, limiterOptions) ?? createLimiter(limiterOptions)) : undefined,
 				maxRetries: rl?.maxRetries ?? 0,
 				providerId: provider.id,
 				cacheTtlMs: cfg.cacheTtlMs ?? defaults.cacheTtlMs ?? 0,

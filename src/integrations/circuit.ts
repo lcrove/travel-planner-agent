@@ -6,6 +6,8 @@
  * half-open: 冷却结束, 放行一个探测请求; 成功恢复, 失败重新进入 open
  */
 
+import type { CircuitBreakerLike } from "./types.js";
+
 export type CircuitState = "closed" | "open" | "half-open";
 
 export interface CircuitOptions {
@@ -15,7 +17,7 @@ export interface CircuitOptions {
 	onStateChange?: (state: CircuitState, info: { failures: number; openedUntil: number }) => void;
 }
 
-export class CircuitBreaker {
+export class CircuitBreaker implements CircuitBreakerLike {
 	private state: CircuitState = "closed";
 	private failures = 0;
 	private openedUntil = 0;

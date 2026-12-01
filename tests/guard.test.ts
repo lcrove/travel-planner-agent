@@ -208,3 +208,39 @@ test("熔断失败判定: 业务错误与主动中止不计入", () => {
 	assert.equal(countCircuitFailure(new Error("请求超时")), true);
 	assert.equal(countCircuitFailure(new ToolTimeoutError("x", 10)), true);
 });
+
+test("可注入 guard 后端: 自定义限流/缓存/熔断被使用", async () => {
+	let limiterCalls = 0;
+	let cacheLoads = 0;
+	let breakerChecks = 0;
+	const reg = new ToolRegistry({
+		cache: {
+			async remember(_key, _ttl, load) {
+				cacheLoads++;
+				return { value: await load(), hit: false };
+			},
+		},
+		createLimiter: () => async (fn) => {
+			limiterCalls++;
+			return fn();
+		},
+		createBreaker: () => ({
+			async canRequest() {
+				breakerChecks++;
+				return true;
+			},
+			async recordSuccess() {},
+			async recordFailure() {},
+		}),
+	});
+	await reg.addProvider(fakeProvider("inject", [fakeTool("inject__x", async () => "ok")]), 1000, {
+		rateLimit: { maxConcurrency: 1 },
+		cacheTtlMs: 1000,
+		circuitBreaker: { failureThreshold: 2 },
+	});
+	const r = await reg.get("inject__x")!.execute("1", { a: 1 });
+	assert.equal(text(r), "ok");
+	assert.equal(limiterCalls, 1);
+	assert.equal(cacheLoads, 1);
+	assert.equal(breakerChecks, 1);
+});

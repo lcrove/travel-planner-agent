@@ -1,5 +1,37 @@
 import type { AgentTool } from "@mariozechner/pi-agent-core";
 
+/** 工具结果缓存 (开源版进程内实现; 落地项目可换成 Redis) */
+export interface ToolResultCacheLike {
+	remember<T>(key: string, ttlMs: number, load: () => Promise<T>): Promise<{ value: T; hit: boolean }>;
+}
+
+export type CircuitStateLike = "closed" | "open" | "half-open";
+
+/** 熔断器 (开源版本地; 落地项目可换成 Redis 共享状态) */
+export interface CircuitBreakerLike {
+	canRequest(): boolean | Promise<boolean>;
+	recordSuccess(): void | Promise<void>;
+	recordFailure(): void | Promise<void>;
+}
+
+export type LimiterLike = <T>(fn: () => Promise<T>) => Promise<T>;
+
+export interface LimiterOptionsLike {
+	maxConcurrency: number;
+	minIntervalMs?: number;
+}
+
+/** 允许落地项目替换限流、缓存、熔断的后端 */
+export interface ToolGuardBackends {
+	cache?: ToolResultCacheLike;
+	createLimiter?: (providerId: string, options: LimiterOptionsLike) => LimiterLike;
+	createBreaker?: (
+		providerId: string,
+		options: { failureThreshold: number; cooldownMs: number },
+		onStateChange: (state: CircuitStateLike, info: { failures: number; openedUntil: number }) => void,
+	) => CircuitBreakerLike;
+}
+
 /** 一个外部能力提供方 (MCP server / CLI 适配器 / 本地工具集) */
 export interface ToolProvider {
 	readonly id: string;
