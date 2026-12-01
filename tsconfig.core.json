@@ -1,0 +1,20 @@
+{
+	"extends": "./tsconfig.json",
+	"compilerOptions": {
+		"noEmit": false,
+		"declaration": true,
+		"declarationMap": false,
+		"sourceMap": false,
+		"outDir": "dist",
+		"rootDir": "src"
+	},
+	"include": [
+		"src/core/**/*.ts",
+		"src/agents/**/*.ts",
+		"src/prompts/**/*.ts",
+		"src/integrations/**/*.ts",
+		"src/tools/**/*.ts",
+		"src/mock/**/*.ts",
+		"src/config.ts"
+	]
+}
