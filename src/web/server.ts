@@ -74,7 +74,8 @@ const SECURITY_HEADERS: Record<string, string> = {
 	"permissions-policy": "camera=(), microphone=(), geolocation=()",
 	"content-security-policy": [
 		"default-src 'self'",
-		"script-src 'self' https://webapi.amap.com https://*.amap.com",
+		// 高德 JS API 2.0 插件依赖 eval 与 javascript: 注入, 官方兼容性要求放开 unsafe-inline/eval
+		"script-src 'self' 'unsafe-inline' 'unsafe-eval' https://webapi.amap.com https://*.amap.com",
 		"style-src 'self' 'unsafe-inline' https://*.amap.com",
 		"img-src 'self' data: blob: https://*.amap.com https://*.autonavi.com",
 		"connect-src 'self' https://*.amap.com https://*.autonavi.com",
@@ -363,6 +364,11 @@ async function proxyAmap(req: IncomingMessage, res: ServerResponse, url: URL) {
 	}
 
 	const path = url.pathname.slice("/_AMapService".length);
+	// 高德 JS API 的日志上报用 JSONP 脚本加载; 直接返回空脚本, 避免 MIME/CSP 噪音与额外上游请求
+	if (path.startsWith("/v3/log/")) {
+		res.writeHead(204, { "content-type": "application/javascript; charset=utf-8" });
+		return res.end();
+	}
 	const route = resolveAmapProxyPath(path);
 	if (!route.ok) return json(res, 403, { error: "path not allowed" });
 
@@ -381,8 +387,11 @@ async function proxyAmap(req: IncomingMessage, res: ServerResponse, url: URL) {
 	try {
 		const upstream = await fetch(target, { method: "GET", signal: AbortSignal.timeout(15_000) });
 		const headers: Record<string, string> = { "cache-control": "no-cache" };
-		const type = upstream.headers.get("content-type");
-		if (type) headers["content-type"] = type;
+		const type = upstream.headers.get("content-type") ?? "application/octet-stream";
+		// 高德 serviceHost 会把带 callback 的 JSONP 响应标成 application/json;
+		// 浏览器 (nosniff/CSP) 会拒绝执行, 这里按脚本 MIME 返回
+		const wantsJsonp = Boolean(url.searchParams.get("callback")) && /json/i.test(type);
+		headers["content-type"] = wantsJsonp ? "application/javascript; charset=utf-8" : type;
 		res.writeHead(upstream.status, headers);
 		res.end(Buffer.from(await upstream.arrayBuffer()));
 	} catch (err) {

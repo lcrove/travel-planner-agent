@@ -136,6 +136,10 @@ const AMAP_PROXY_RULES: { pattern: RegExp; host: string }[] = [
 	{ pattern: /^\/v3\/geocode\//, host: "https://restapi.amap.com" },
 	{ pattern: /^\/v5\/geocode\//, host: "https://restapi.amap.com" },
 	{ pattern: /^\/v3\/ip$/, host: "https://restapi.amap.com" },
+	// JS API 初始化时上报日志 (JSONP), 不涉及地图数据
+	{ pattern: /^\/v3\/log\//, host: "https://restapi.amap.com" },
+	{ pattern: /^\/v3\/config\//, host: "https://restapi.amap.com" },
+	{ pattern: /^\/v4\/config\//, host: "https://restapi.amap.com" },
 	{ pattern: /^\/v3\/weather\//, host: "https://restapi.amap.com" },
 	{ pattern: /^\/v3\/bus\//, host: "https://restapi.amap.com" },
 	{ pattern: /^\/v5\/bus\//, host: "https://restapi.amap.com" },

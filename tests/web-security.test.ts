@@ -24,6 +24,8 @@ test("高德代理: 只放行地图实际使用的路径并映射到正确上游
 		"/v4/direction/bicycling",
 		"/v3/distance",
 		"/v3/geocode/regeo",
+		"/v3/config/district",
+		"/v3/log/init",
 		"/v5/geocode/geo",
 		"/v3/ip",
 		"/v3/weather/weatherInfo",
@@ -34,7 +36,7 @@ test("高德代理: 只放行地图实际使用的路径并映射到正确上游
 });
 
 test("高德代理: 白名单外的路径被拒绝", () => {
-	for (const path of ["/", "/v3/config/district", "/v3/staticmap", "/v3/place", "/v3/placeX", "/v3/vectormapx", "/v3/ipx", "/../etc/passwd", "/v1/foo"]) {
+	for (const path of ["/", "/v3/staticmap", "/v3/place", "/v3/placeX", "/v3/vectormapx", "/v3/ipx", "/../etc/passwd", "/v1/foo"]) {
 		assert.deepEqual(resolveAmapProxyPath(path), { ok: false }, path);
 	}
 });
