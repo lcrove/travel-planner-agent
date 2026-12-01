@@ -26,6 +26,7 @@
     "tokens": "tsx src/scripts/tokens.ts",
     "eval": "tsx src/scripts/evaluate.ts",
     "audit": "npm audit --registry=https://registry.npmjs.org",
+    "cleanup": "tsx src/scripts/cleanup.ts",
     "docker:up": "docker compose up -d --build",
     "docker:down": "docker compose down",
     "docker:logs": "docker compose logs -f travel-planner",
