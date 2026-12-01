@@ -249,6 +249,7 @@ npm run e2e -- --timeout 600 --query "..."   # 自定义时长和请求
 npm run eval -- output/e2e-batch-run*.log    # 行程质量评分
 npm run stats -- output/e2e-batch-run*.log   # 分环节耗时统计
 npm run tokens -- sessions/<id>.json         # 按 agent 统计 token 消耗
+npm run audit                                # 官方 registry 依赖审计
 ```
 
 `npm run e2e` 的报告包含整体结果、各 agent 耗时与工具调用、schema 校验、预算核算和问题清单，写到 `output/e2e-report-*.md`。
@@ -259,6 +260,8 @@ npm run tokens -- sessions/<id>.json         # 按 agent 统计 token 消耗
 - [docs/optimization-log.md](docs/optimization-log.md) — 性能优化记录
 - [docs/evaluation.md](docs/evaluation.md) — 行程质量评测方法
 - [docs/competitive-analysis.md](docs/competitive-analysis.md) — 同类项目对比
+- [docs/dependency-audit.md](docs/dependency-audit.md) — 依赖审计与剩余风险
+- [docs/public-launch-plan.md](docs/public-launch-plan.md) — 公开发布路线图与验收项
 - [CHANGELOG.md](CHANGELOG.md) — 变更记录
 
 ## 路线图
