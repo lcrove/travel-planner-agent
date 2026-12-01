@@ -31,6 +31,7 @@
 - **重启恢复**：会话快照新增 `runtime`（idle/running/completed/aborted/error/interrupted）；正常结束先落盘最终状态，进程崩溃遗留的 `running` 在加载时转换为 `interrupted`；优雅退出时主动标记中断。前端显示中断提示与「继续规划」按钮，已完成步骤不丢失。新增 3 个恢复状态单测与集成断言。
 - **内测反馈入口**：新增 `FEEDBACK_URL`（默认上游 GitHub Issues，设为空隐藏），`/api/config` 下发，页面右上角显示「反馈」；部署文档补充内测反馈信息清单与 C5 试用验收指标。
 - **Staging 与回滚**：新增 `deploy/docker-compose.staging.yml`（独立端口 5182 与 `staging/` 数据目录）、`deploy/release.sh`（不可变镜像 → staging 健康检查 → 确认后生产，保留 `previous`）与 `deploy/rollback.sh`（一键回到 `previous` 或指定 tag）；`docker-compose.yml` 支持 `IMAGE_TAG`。部署文档补充发布/回滚流程与数据兼容性提醒。
+- **镜像与容器安全**：CI Docker job 使用 Trivy 扫描 `HIGH/CRITICAL`（`ignore-unfixed`）；生产/staging/mock 容器增加只读根文件系统、`/tmp` tmpfs、`cap_drop: ALL`、`no-new-privileges`、pids/memory/cpu 限制；部署文档补充本地扫描命令与资源调整说明。
 
 ## [0.1.0] - 2026-12-02
 

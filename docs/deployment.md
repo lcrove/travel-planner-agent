@@ -104,6 +104,23 @@ AUTO_APPROVE=1 RELEASE_TAG=v0.1.0-2 ./deploy/release.sh
 - 邀请 5–10 位用户试用 1–2 周，记录失败案例并按 `docs/evaluation.md` 的维度归类；每周把高频失败补成单元测试或兜底话术（对应阶段 D8）。
 - 参考验收：10 位用户连续 3 天使用、无跨用户数据泄露、规划成功率 ≥ 90%、单次 P95 ≤ 150s、重启后已完成会话不丢失。
 
+## 镜像与容器安全（D6）
+
+- CI 的 `docker` job 会构建镜像并用 Trivy 扫描，`HIGH`/`CRITICAL` 且**有修复版本**的漏洞会让流水线失败（`ignore-unfixed: true`，避免被上游无修复依赖阻塞）。
+- 本地扫描：
+
+  ```bash
+  docker run --rm -v /var/run/docker.sock:/var/run/docker.sock \
+    aquasec/trivy image --severity HIGH,CRITICAL --ignore-unfixed travel-planner-agent:latest
+  ```
+
+- 容器加固（`docker-compose.yml` / `deploy/docker-compose.staging.yml`）：
+  - `Dockerfile` 中 `USER node`，非 root 运行；
+  - `read_only: true` + `/tmp` tmpfs，仅 `sessions/`、`output/` 可写；
+  - `cap_drop: ALL`、`no-new-privileges`；
+  - `pids_limit`、`mem_limit: 2g`、`cpus: 2`（mock 更低）。规划并发高或外部 MCP 较多时可适当调大内存。
+- 基础镜像为 `node:22-bookworm-slim`，建议定期重建以获取 OS 安全更新；依赖漏洞处理见 [dependency-audit.md](dependency-audit.md)。
+
 ## 外部 API 容量与降级（D1）
 
 外部工具结果按「工具名 + 参数」做进程内共享缓存，所有访客共用，相同查询不会重复消耗额度：

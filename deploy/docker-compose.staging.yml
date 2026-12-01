@@ -15,11 +15,22 @@ services:
       WEB_HOST: 0.0.0.0
       WEB_PORT: 5180
       TZ: ${TZ:-Asia/Shanghai}
+      HOME: /tmp
     ports:
       - "127.0.0.1:${STAGING_PORT:-5182}:5180"
     volumes:
       - ../staging/sessions:/app/sessions
       - ../staging/output:/app/output
+    read_only: true
+    tmpfs:
+      - /tmp
+    security_opt:
+      - no-new-privileges:true
+    cap_drop:
+      - ALL
+    pids_limit: 512
+    mem_limit: 2g
+    cpus: 2
     restart: unless-stopped
     stop_grace_period: 60s
     logging:
