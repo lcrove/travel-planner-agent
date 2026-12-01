@@ -1,9 +1,18 @@
 # 变更记录
 
 本文件记录项目的功能添加与优化。格式参考 [Keep a Changelog](https://keepachangelog.com/zh-CN/1.1.0/)。
-项目以 `v1` 初始提交作为 `0.1.0` 基线，此后的功能添加与优化记录在 `[Unreleased]` 下。
+`0.1.0` 为首次公开发布（2026-12-02）；此后的功能添加与优化记录在 `[Unreleased]` 下。
 
 ## [Unreleased]
+
+## [0.1.0] - 2026-12-02
+
+### 开源发布
+
+- 添加 MIT `LICENSE`；`package.json` 补齐 `license`、`repository`、`bugs`、`homepage` 并更新描述。
+- 新增 GitHub Actions CI（`npm ci` / typecheck / 单测 / Docker 构建）与 README 徽章。
+- 新增 `SECURITY.md`、`CONTRIBUTING.md`；README 增加公网部署警告、第三方数据源声明与免责声明。
+- 依赖审计新增 `npm run audit`：修复 `cross-spawn` critical 与 `basic-ftp` 高危链，剩余 MCP/zod 风险记录在 `docs/dependency-audit.md`。
 
 ### 新增
 
@@ -89,7 +98,7 @@
 - 新增 `renderFinalPlan` 和 `normalizeLegData` 测试；测试总数 28，`npm run typecheck` / `npm test` / `npm run mock` 通过。
 - 同一 3 天查询实测：基线 1152.3s/12 个景点 → Round 2 396.0s/4 个景点（−65.6%）→ Round 3 510.5s/9 个景点（−55.7%，当前默认）；日期、最终方案、6 个分区 schema 均通过，e2e 退出码 0。
 
-## [0.1.0] - 2026-11-28
+## [0.1.0-rc.1] - 2026-11-28
 
 ### 新增
 
@@ -135,9 +144,8 @@
   - 做了什么（功能/优化）；
   - 影响范围（主要文件/模块）；
   - 为什么要做（如果是一次排查/修复）。
-- 建议同时用 git 提交留痕：仓库目前还没有任何 commit；初始化后可以按功能拆提交，例如：
+- 同时用 git 提交留痕，按功能拆提交，例如：
   ```bash
-  git add -A
   git commit -m "feat: 逐步路线状态机与活动固定站点"
   ```
   （本文件只记录功能变化，不替代 git 的逐行历史。）
