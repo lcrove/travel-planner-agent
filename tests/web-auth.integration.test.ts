@@ -23,7 +23,15 @@ test("Basic Auth: /api/health 豁免, 其他接口与页面返回 401", { timeou
 	try {
 		child = spawn(process.execPath, [TSX, SERVER, "--mock"], {
 			cwd: dir,
-			env: { ...process.env, WEB_PORT: String(port), WEB_HOST: "127.0.0.1", WEB_AUTH_USER: "tester", WEB_AUTH_PASS: "p@ss:word" },
+			env: {
+				...process.env,
+				WEB_PORT: String(port),
+				WEB_HOST: "127.0.0.1",
+				WEB_AUTH_USER: "tester",
+				WEB_AUTH_PASS: "p@ss:word",
+				WEB_ACCESS_LOG: "0",
+				LOG_LEVEL: "error",
+			},
 			stdio: ["ignore", "pipe", "pipe"],
 		});
 		child.stdout?.on("data", (d) => (logs += String(d)));

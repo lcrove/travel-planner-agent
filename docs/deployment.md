@@ -47,3 +47,39 @@ Docker Compose 把 `sessions/`、`output/` 挂载到宿主机；备份脚本直�
 3. 启动服务，确认 `/api/health` 正常、历史会话可加载。
 
 备份包包含会话内容与步骤转录，可能含用户输入与地点信息，请按隐私要求限制访问权限。
+
+## 日志与监控
+
+### 结构化日志
+
+服务输出单行 JSON 日志，关键字段：
+
+| 字段 | 说明 |
+|---|---|
+| `ts` / `level` / `event` | 时间、级别、事件名 |
+| `requestId` | 单次请求 id，500 响应也会返回，便于对照 |
+| `visitorId` / `sessionId` | 访客与会话（伪匿名 id） |
+| `ip` | 日志中默认打码为 `1.2.3.x`，完整 IP 只出现在用量台账 |
+| `status` / `durationMs` | HTTP 状态与耗时 |
+| `error` | 错误对象（服务端日志，不返回给客户端） |
+
+常见事件：`http_request`、`request_failed`、`plan_timeout`、`plan_failed`、`budget_exhausted`、`retention_cleanup`、`usage_ledger_write_failed`、`amap_proxy_failed`。
+
+- 自动脱敏 `authorization`、`cookie`、`password`、`secret`、`token`、`api_key` 等字段，长文本截断到 500 字符。
+- `LOG_LEVEL=debug|info|warn|error`（默认 `info`）；`WEB_ACCESS_LOG=0` 可关闭逐请求访问日志。
+- Docker Compose 已限制日志文件为 10MB × 3，避免撑满磁盘；非容器部署请自行配置 logrotate。
+
+采集建议：`docker compose logs -f travel-planner` 查看，或把 stdout 交给 Loki / ELK / 云日志。**不要**把完整日志公开。
+
+### 错误追踪
+
+二选一：
+
+- **Sentry（可选依赖）**：`npm install @sentry/node` 并设置 `SENTRY_DSN`；服务启动时动态加载，未安装时只打一条 warning，不影响运行。
+- **通用 webhook**：设置 `ERROR_WEBHOOK_URL`，服务会 POST 错误摘要（含 `requestId`、错误消息与堆栈，不含请求体/Cookie/Authorization）。
+
+### 探活与告警
+
+- 外部探活：UptimeRobot / Better Stack / 云监控每 1 分钟请求 `https://你的域名/api/health`，失败时通知邮件/群。
+- `/api/health` 已豁免 Basic Auth，返回 `ok`、模型、会话数、运行/排队规划数与今日配额汇总。
+- 建议同时监控：磁盘使用率（`sessions/`、`output/` 增长）、容器重启次数、`budget_exhausted` 与 `request_failed` 日志频率。

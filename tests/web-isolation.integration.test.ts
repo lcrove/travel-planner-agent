@@ -103,6 +103,8 @@ test("两个访客并发规划: 快照/SSE/会话列表互不可见", { timeout:
 				PLAN_TIMEOUT_MS: "60000",
 				DAILY_PLANS_PER_VISITOR: "1",
 				DAILY_PLANS_PER_IP: "10",
+				WEB_ACCESS_LOG: "0",
+				LOG_LEVEL: "error",
 			},
 			stdio: ["ignore", "pipe", "pipe"],
 		});

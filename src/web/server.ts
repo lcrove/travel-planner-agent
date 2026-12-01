@@ -37,6 +37,7 @@ import { createMockModel } from "../mock/mock-llm.js";
 import { LOCAL_TOOLS } from "../tools/local.js";
 import { STUB_TOOLS } from "../tools/stubs.js";
 import { ItineraryTracker } from "./itinerary-tracker.js";
+import { captureException, initErrorTracking, ipForLog, logger } from "./logger.js";
 import { PlanScheduler } from "./plan-scheduler.js";
 import { QuotaManager } from "./quota.js";
 import {
@@ -126,6 +127,9 @@ const AUTH_USER = process.env.WEB_AUTH_USER ?? "";
 const AUTH_PASS = process.env.WEB_AUTH_PASS ?? "";
 if (Boolean(AUTH_USER) !== Boolean(AUTH_PASS)) throw new Error("WEB_AUTH_USER 与 WEB_AUTH_PASS 必须同时设置");
 const AUTH_ENABLED = Boolean(AUTH_USER && AUTH_PASS);
+const ACCESS_LOG = process.env.WEB_ACCESS_LOG !== "0";
+
+await initErrorTracking();
 
 // ---------------- 组装 multi-agent (共享的无状态部分) ----------------
 const registry = new ToolRegistry().add(...LOCAL_TOOLS);
@@ -225,7 +229,11 @@ const scheduler = new PlanScheduler({
 		}
 	},
 	onTimeout: (session) =>
-		console.warn(`规划超过 ${Math.round(PLAN_TIMEOUT_MS / 60_000)} 分钟, 已自动中止: ${session.orchestrator.sessionId}`),
+		logger.warn("plan_timeout", {
+			sessionId: session.orchestrator.sessionId,
+			visitorId: session.visitorId,
+			timeoutMs: PLAN_TIMEOUT_MS,
+		}),
 	onFinish: (plan, info) => {
 		void quota
 			.recordUsage({
@@ -237,9 +245,12 @@ const scheduler = new PlanScheduler({
 				durationMs: info.durationMs,
 				usage: plan.session.orchestrator.lastChatUsage,
 			})
-			.catch((err) => console.error("记录用量失败:", err));
+			.catch((err) => logger.error("usage_record_failed", { error: err }));
 	},
-	onError: (err) => console.error("规划失败:", err),
+	onError: (err, session) => {
+		logger.error("plan_failed", { sessionId: session.orchestrator.sessionId, visitorId: session.visitorId, error: err });
+		captureException(err, { sessionId: session.orchestrator.sessionId, visitorId: session.visitorId });
+	},
 });
 
 const manager = new WebSessionManager(createVisitorSession, {
@@ -265,12 +276,14 @@ function runRetentionCleanup() {
 	})
 		.then((result) => {
 			if (result.sessions.length || result.stepDirs.length || result.usageFiles.length) {
-				console.log(
-					JSON.stringify({ event: "retention_cleanup", sessions: result.sessions.length, stepDirs: result.stepDirs.length, usageFiles: result.usageFiles.length }),
-				);
+				logger.info("retention_cleanup", {
+					sessions: result.sessions.length,
+					stepDirs: result.stepDirs.length,
+					usageFiles: result.usageFiles.length,
+				});
 			}
 		})
-		.catch((err) => console.error("数据清理失败:", err));
+		.catch((err) => logger.error("retention_cleanup_failed", { error: err }));
 }
 
 function isSecureRequest(req: IncomingMessage): boolean {
@@ -354,7 +367,21 @@ const server = createServer(async (req, res) => {
 	const url = new URL(req.url ?? "/", `http://${HOST}`);
 	const route = `${req.method} ${url.pathname}`;
 	const requestId = randomUUID();
+	const startedAt = Date.now();
+	let logVisitorId: string | undefined;
 	applySecurityHeaders(req, res);
+	res.on("finish", () => {
+		if (!ACCESS_LOG) return;
+		logger.info("http_request", {
+			requestId,
+			method: req.method,
+			path: url.pathname,
+			status: res.statusCode,
+			durationMs: Date.now() - startedAt,
+			ip: ipForLog(clientIp(req, TRUST_PROXY)),
+			visitorId: logVisitorId,
+		});
+	});
 	try {
 		// 访问门禁: 仅健康检查豁免, 便于容器/负载均衡探活
 		if (AUTH_ENABLED && !(req.method === "GET" && url.pathname === "/api/health")) {
@@ -367,6 +394,7 @@ const server = createServer(async (req, res) => {
 		// 只有页面/API/地图代理需要访客身份; 静态资源不创建会话
 		const needsVisitor = url.pathname === "/" || url.pathname.startsWith("/api/") || url.pathname.startsWith("/_AMapService/");
 		const visitorId = needsVisitor ? ensureVisitor(req, res) : "";
+		logVisitorId = visitorId || undefined;
 
 		// 写接口: CSRF 来源校验 + 按 IP 限流 (读接口不限制, SSE/轮询需要)
 		if (req.method === "POST" && url.pathname.startsWith("/api/")) {
@@ -487,7 +515,14 @@ const server = createServer(async (req, res) => {
 		json(res, 404, { error: "not found" });
 	} catch (err) {
 		// 不向客户端泄露内部错误/堆栈, 只返回 requestId 供日志关联
-		console.error(`[${requestId}] ${req.method} ${url.pathname} 处理失败:`, err);
+		logger.error("request_failed", {
+			requestId,
+			method: req.method,
+			path: url.pathname,
+			visitorId: logVisitorId,
+			error: err,
+		});
+		captureException(err, { requestId, method: req.method, path: url.pathname, visitorId: logVisitorId });
 		json(res, 500, { error: "服务器内部错误, 请稍后重试", requestId });
 	}
 });
@@ -543,7 +578,8 @@ async function proxyAmap(req: IncomingMessage, res: ServerResponse, url: URL) {
 		res.writeHead(upstream.status, headers);
 		res.end(Buffer.from(await upstream.arrayBuffer()));
 	} catch (err) {
-		console.error("高德代理失败:", err);
+		logger.error("amap_proxy_failed", { path: url.pathname, ip: ipForLog(ip), error: err });
+		captureException(err, { path: url.pathname });
 		json(res, 502, { error: "高德代理暂时不可用, 请稍后重试" });
 	}
 }
