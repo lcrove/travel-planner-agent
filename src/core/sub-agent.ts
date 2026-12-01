@@ -5,7 +5,7 @@ import { renderPrompt } from "../prompts/index.js";
 import { bus } from "./events.js";
 import { SECTION_SCHEMAS } from "./schemas.js";
 import { defineTool } from "./tool.js";
-import { computeBudget, renderBudgetTable, type SectionDataMap, type SectionKey, type TripState } from "./trip-state.js";
+import { renderBudgetTable, type SectionDataMap, type SectionKey, type TripState } from "./trip-state.js";
 
 /** 一个专家子 agent 的静态定义 */
 export interface SubAgentSpec {
@@ -228,15 +228,15 @@ export async function runSubAgent(
 	};
 }
 
-/** 写入黑板; 预算分区始终由代码从黑板/行程确定性计算, 模型只提供建议 */
+/** 写入黑板; 预算分区的固定支出始终由代码核算, 模型只提供可支配预算的分配与建议 */
 function finalizeSection(spec: SubAgentSpec, state: TripState, summary: string, data: unknown): string {
 	if (spec.section === "budget") {
 		const d = data as SectionDataMap["budget"];
-		const lines = state.draftCostLines();
-		const { budget, travelers, currency } = state.request;
-		const report = computeBudget(lines, { budget, travelers, currency });
-		const full = `${summary}\n\n${renderBudgetTable(report)}`;
-		state.write("budget", spec.id, full, { lines, report, suggestions: d.suggestions });
+		const report = state.budgetReport(d.allocation);
+		const full = `${summary}
+
+${renderBudgetTable(report)}`;
+		state.write("budget", spec.id, full, { lines: state.draftCostLines(), report, allocation: report.allocation, suggestions: d.suggestions });
 		return full;
 	}
 	state.write(spec.section, spec.id, summary, data as never);

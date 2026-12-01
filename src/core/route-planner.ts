@@ -66,6 +66,7 @@ import {
 	type AccommodationData,
 	type Attraction,
 	type BudgetAuditData as BudgetAuditDataT,
+	type BudgetAllocation as BudgetAllocationT,
 	type CandidatesData as CandidatesDataT,
 	type HotelChoice as HotelChoiceT,
 	type DayEndData as DayEndDataT,
@@ -89,7 +90,7 @@ import {
 	type TransportOption,
 } from "./transport-lookup.js";
 import {
-	computeBudget,
+	budgetBrief,
 	renderBudgetTable,
 	type RouteDay,
 	type RoutePlan,
@@ -1665,7 +1666,7 @@ export class RoutePlanner {
 		return [
 			`第${day.day}天 ${day.date} (${day.weekday}) 全天路线 (代码排程; 通行为高德查询或距离估算)`,
 			...stops,
-			report ? `当前预算: 合计 ${report.total}/${report.budget ?? "未设置"} (${report.status})` : "",
+			report ? `当前预算: ${budgetBrief(report)}` : "",
 			reported.length ? `已报告问题 (不要重复): ${reported.join("; ")}` : "",
 		]
 			.filter(Boolean)
@@ -1881,26 +1882,25 @@ export class RoutePlanner {
 
 		// 预算审计与评审队列清空并行 (原来是先审计、再等评审), 收尾只等两者中较慢的一个
 		const reviewsDrained = Promise.all(this.reviewLanes).catch(() => {});
-		let suggestions: string[] = [];
+		let audit: { allocation: BudgetAllocationT[]; suggestions: string[] } = { allocation: [], suggestions: [] };
 		try {
-			suggestions = await this.budgetAudit(signal);
+			audit = await this.budgetAudit(signal);
 		} catch (err) {
 			state.addReview(
 				[
 					{
 						severity: "info",
-						issue: `预算总结未完成: ${(err as Error).message}`,
-						suggestion: "以代码核算的费用明细为准",
+						issue: `预算分配未完成: ${(err as Error).message}`,
+						suggestion: "固定支出以系统核算为准, 门票/餐饮/市内交通请在可支配预算内自行安排",
 					},
 				],
 				"预算异常",
 			);
 		}
 
-		const lines = state.draftCostLines();
-		const report = computeBudget(lines, { budget: state.request.budget, travelers: state.request.travelers, currency: state.request.currency });
-		const summary = `${renderBudgetTable(report)}${suggestions.length ? `\n\n#### 预算建议\n${suggestions.map((s) => `- ${s}`).join("\n")}` : ""}`;
-		state.write("budget", "budget", summary, { lines, report, suggestions });
+		const report = state.budgetReport(audit.allocation);
+		const summary = `${renderBudgetTable(report)}${audit.suggestions.length ? `\n\n#### 预算建议\n${audit.suggestions.map((s) => `- ${s}`).join("\n")}` : ""}`;
+		state.write("budget", "budget", summary, { lines: state.draftCostLines(), report, allocation: report.allocation, suggestions: audit.suggestions });
 
 		// 等待所有评审车道清空 (评审失败已在队列内记录; 兜底不让队列异常阻断 done)
 		await reviewsDrained;
@@ -1909,15 +1909,15 @@ export class RoutePlanner {
 		return { result: this.doneResult(state) };
 	}
 
-	private async budgetAudit(signal?: AbortSignal): Promise<string[]> {
+	private async budgetAudit(signal?: AbortSignal): Promise<{ allocation: BudgetAllocationT[]; suggestions: string[] }> {
 		const state = this.state;
-		let suggestions: string[] = [];
-		const submission = this.submission<BudgetAuditDataT>("budget", BudgetAuditData, (st, summary, data) => {
-			suggestions = data.suggestions;
+		let out = { allocation: [] as BudgetAllocationT[], suggestions: [] as string[] };
+		const submission = this.submission<BudgetAuditDataT>("budget", BudgetAuditData, (_st, summary, data) => {
+			out = { allocation: data.allocation ?? [], suggestions: data.suggestions ?? [] };
 			return summary;
 		});
-		await this.runLogged(state, this.spec("budget"), this.budgetTask(state), { action: "最终预算审计" }, submission, signal);
-		return suggestions;
+		await this.runLogged(state, this.spec("budget"), this.budgetTask(state), { action: "最终预算分配" }, submission, signal);
+		return out;
 	}
 
 	private doneResult(state: TripState): PlanStepResult {
@@ -2140,7 +2140,7 @@ export class RoutePlanner {
 				: `请从 ${current.place} (${current.time}) 出发选择下一个景点。优先地理连贯、不重复、避开闭馆; 如果剩余时间不够再安排一个景点, 返回 endDay: true。`,
 			`- 当天最晚结束时间: ${cutoff}`,
 			`- 已安排景点: ${plan.scheduled.join("、") || "无"}`,
-			`- 预算: ${report ? `${report.total}/${report.budget ?? "未设置"} (${report.status})` : "尚未产生费用"}`,
+			`- 预算: ${budgetBrief(report)}`,
 			`- 偏好: ${(state.request.preferences ?? []).join("、") || "未指定"}`,
 			"- 景点坐标用 amap__maps_geo 获取; 可以查询周边/距离来判断动线连贯性。",
 			"- 有闭馆日 (closedOn) 必须避开当天星期; 如果时间不够, 不要强行安排。",
@@ -2197,27 +2197,39 @@ export class RoutePlanner {
 				: "- 今天不是最后一天, 优先 hotel; 只有需要赶夜间交通时才选 station。",
 			existing ? `- 已有住宿: ${existing.recommended.name} (${existing.area})，直接复用。` : "- 尚未选住宿; 若选 hotel, 必须给出 area、recommended (name/pricePerNight/address/location) 和 alternatives。",
 			"- 酒店用 fliggy__search_hotel 搜索, 参考当天路线和预算。",
-			`- 当前预算: ${report ? `${report.total}/${report.budget ?? "未设置"} (${report.status})` : "尚未产生费用"}`,
+			`- 当前预算: ${budgetBrief(report)}`,
 			`- 今天已安排: ${day.stops.filter((s) => s.kind === "sight").map((s) => s.place).join(" → ") || "无"}`,
 		].join("\n");
 	}
 
 	private budgetTask(state: TripState): string {
-		// 费用明细直接放进任务 (原来要先调用 collect_cost_items 多一轮 LLM; 实测审计 9~26s)
-		const report = computeBudget(state.draftCostLines(), {
-			budget: state.request.budget,
-			travelers: state.request.travelers,
-			currency: state.request.currency,
-		});
+		// 固定支出 (大交通+住宿) 由代码核算; 门票/餐饮/市内交通不逐笔核算, 交给模型在可支配预算内分配
+		const report = state.budgetReport();
+		const ctx = state.spendingContext();
+		const travelers = state.request.travelers ?? 1;
+		const disc = report.discretionary;
 		return [
 			"[mode:final-audit]",
-			"全部路线已完成。下面是代码根据交通/住宿/行程生成的费用明细, 已经完整, **不要再调用 collect_cost_items 或其它工具**, 直接 submit_result。",
-			"只给 2~3 条建议 (是否超支、主要花费、省钱或升级建议), 不要再提交费用明细或手算合计。",
+			"全部路线已完成。固定支出由系统核算, **不要调用任何工具**, 直接 submit_result。",
 			"",
 			renderBudgetTable(report),
-		]
-			.filter(Boolean)
-			.join("\n");
+			"",
+			"## 行程概况 (供分配参考)",
+			`- ${travelers} 人, ${ctx.days} 天; 正餐约 ${ctx.meals} 顿; 需乘车的市内通行约 ${ctx.transitLegs} 段`,
+			ctx.tickets.length
+				? `- 已安排的收费景点 (研究员给出的参考票价, 每人): ${ctx.tickets.map((t) => `${t.name} ${t.price}`).join("、")}; 合计约 ${ctx.ticketTotal}`
+				: "- 已安排景点均免费或未给出票价",
+			"",
+			"## 你的任务",
+			disc === undefined
+				? "- 用户未设置总预算: allocation 给出门票/餐饮/市内交通的合理花费估计 (全部人数合计)。"
+				: disc <= 0
+					? `- 可支配预算为 ${disc}, 已没有余量: allocation 各项给 0, suggestions 说明需要追加多少预算或如何压缩住宿/交通。`
+					: `- 把可支配预算 ${disc} 分配到 门票 / 餐饮 / 市内交通 (可选 购物 / 其他), **合计不得超过 ${disc}**; 金额为全部 ${travelers} 人合计。`,
+			"- 门票优先按上面的参考票价留足; 餐饮结合当地消费水平和正餐顿数; 市内交通结合通行段数和城市特点 (如轮渡、景区观光车)。",
+			"- note 写清怎么花, 例如 '正餐人均 60~80, 共 6 顿; 小吃另留 100'。",
+			"- suggestions 给 2~3 条: 预算是否宽裕、哪里容易超支、省钱或升级建议。不要编造具体餐厅价格。",
+		].join("\n");
 	}
 
 	// ---------------------------------------------------------------- 工具
@@ -2260,7 +2272,7 @@ export class RoutePlanner {
 			leg.meal ? `途中用餐: ${leg.meal.place} ${leg.meal.start}-${leg.meal.end}, 人均 ${leg.meal.costPerPerson}` : "",
 			`到达: ${leg.arriveAt}`,
 			extra,
-			report ? `当前预算: 合计 ${report.total}/${report.budget ?? "未设置"} (${report.status})` : "",
+			report ? `当前预算: ${budgetBrief(report)}` : "",
 			reported.length ? `已报告问题 (不要重复): ${reported.join("; ")}` : "",
 		]
 			.filter(Boolean)

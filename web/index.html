@@ -3,81 +3,83 @@
 <head>
 <meta charset="utf-8" />
 <meta name="viewport" content="width=device-width, initial-scale=1" />
-<title>旅游规划 Multi-Agent</title>
+<title>旅程 · 多智能体旅行规划</title>
 <link rel="stylesheet" href="/style.css" />
 </head>
 <body>
 <header class="topbar">
-	<div class="brand">🧳 旅游规划 <span class="muted">multi-agent</span></div>
-	<div class="session">
-		<span id="session-title">新会话</span>
-		<span class="muted" id="model"></span>
+	<div class="brand">
+		<span class="logo" aria-hidden="true">
+			<svg viewBox="0 0 24 24" width="20" height="20"><path fill="currentColor" d="M21 16v-2l-8-5V3.5a1.5 1.5 0 0 0-3 0V9l-8 5v2l8-2.5V19l-2 1.5V22l3.5-1 3.5 1v-1.5L13 19v-5.5z"/></svg>
+		</span>
+		<div>
+			<div class="brand-name">旅程</div>
+			<div class="brand-sub">Multi-Agent 旅行规划</div>
+		</div>
+	</div>
+	<div class="trip-head">
+		<div class="trip-title" id="session-title">新的旅程</div>
+		<div class="trip-chips" id="trip-chips"></div>
 	</div>
 	<div class="actions">
-		<span class="pill" id="run-status">空闲</span>
-		<button id="btn-abort" class="danger" disabled>中止</button>
-		<button id="btn-sessions">会话</button>
-		<button id="btn-new">新会话</button>
+		<span class="status-pill" id="run-status"><i></i><span>空闲</span></span>
+		<span class="model" id="model"></span>
+		<button id="btn-abort" class="btn ghost danger" disabled>中止</button>
+		<button id="btn-sessions" class="btn ghost">历史会话</button>
+		<button id="btn-new" class="btn">＋ 新旅程</button>
 	</div>
 	<div id="sessions-menu" class="menu hidden"></div>
 </header>
 
-<main class="grid">
+<main class="layout">
 	<!-- 左: 对话 -->
-	<section class="panel chat">
-		<h2>对话</h2>
+	<section class="col chat">
+		<div class="col-head">
+			<h2>对话</h2>
+			<span class="hint">Ctrl + Enter 发送</span>
+		</div>
 		<div id="messages" class="messages"></div>
-		<form id="chat-form" class="chat-form">
-			<textarea id="chat-input" rows="3" placeholder="例如: 12月20日到22日, 2人从上海去南京, 预算4000, 喜欢历史和美食 (Ctrl+Enter 发送)"></textarea>
-			<button type="submit" id="btn-send" class="primary">发送</button>
+		<form id="chat-form" class="composer">
+			<textarea id="chat-input" rows="3" placeholder="说说你的旅行想法：何时、从哪出发、去哪、几个人、预算多少、喜欢什么…"></textarea>
+			<div class="composer-bar">
+				<span class="hint" id="composer-hint">多位专家 agent 会协作完成规划</span>
+				<button type="submit" id="btn-send" class="btn primary">发送 ➜</button>
+			</div>
 		</form>
 	</section>
 
-	<!-- 中: 规划过程 -->
-	<section class="panel process">
-		<h2>规划过程 <span class="muted" id="elapsed"></span></h2>
-		<div id="agents" class="agents"></div>
-		<details class="providers">
-			<summary>外部服务</summary>
-			<div id="providers"></div>
-		</details>
+	<!-- 中: 地图 + 每日行程 -->
+	<section class="col center">
+		<div class="map-card">
+			<div id="map"></div>
+			<div id="map-overlay" class="map-overlay"></div>
+			<div class="map-top">
+				<span class="glass" id="map-mode"></span>
+				<span class="glass map-status" id="map-status">加载中</span>
+			</div>
+			<div class="map-ticker glass" id="map-ticker"></div>
+		</div>
+
+		<div class="days-card">
+			<div class="days-head">
+				<div id="day-tabs" class="day-tabs"></div>
+				<label class="version">
+					<span>版本</span>
+					<select id="version-select"></select>
+				</label>
+			</div>
+			<div id="day-detail" class="day-detail"></div>
+		</div>
 	</section>
 
-	<!-- 右: 地图与结果 -->
-	<section class="panel result">
-		<div class="map-card">
-			<div class="map-head">
-				<h2>高德地图</h2>
-				<span class="pill" id="map-mode"></span>
-				<span class="pill" id="map-status">加载中</span>
-			</div>
-			<div class="map-wrap">
-				<div id="map"></div>
-				<div id="map-overlay" class="map-overlay"></div>
-			</div>
-			<div class="muted small" id="map-message"></div>
-		</div>
-
-		<div class="route-card">
-			<div class="route-head">
-				<h3>路线变化</h3>
-				<select id="version-select"></select>
-			</div>
-			<div id="day-tabs" class="tabs"></div>
-			<div id="day-detail" class="day-detail muted">行程生成后在此展示每日路线及其变化</div>
-		</div>
-
-		<details class="map-log" open>
-			<summary>地图实时操作 <span class="muted" id="map-log-count"></span></summary>
-			<div id="map-log"></div>
-		</details>
-
-		<div class="board">
-			<div id="board-tabs" class="tabs"></div>
-			<div id="board-body" class="board-body md"></div>
-		</div>
+	<!-- 右: 规划看板 -->
+	<section class="col board">
+		<nav id="board-tabs" class="board-tabs"></nav>
+		<div id="board-body" class="board-body"></div>
 	</section>
 </main>
+
+<div id="tooltip" class="tooltip" role="tooltip"></div>
 
 <script src="/markdown.js"></script>
 <script src="/map-logic.js"></script>

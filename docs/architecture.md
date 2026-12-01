@@ -293,6 +293,14 @@ npm run tokens -- sessions/<id>.json            # 按 agent 统计 token 消耗
 
 档位只调整查询预算/站点密度/评审车道；`plan_step` 的顺序、步骤日志、转录和确定性校验不变。同类项目的优化方式与我们的差异见 [competitive-analysis.md](competitive-analysis.md)。
 
+## 部署（Docker）
+
+- `Dockerfile` 基于 `node:22-bookworm-slim`，直接以 tsx 运行 TypeScript（与本地一致，无构建步骤）；以 `node` 非 root 用户启动，ENTRYPOINT 为 `node node_modules/tsx/dist/cli.mjs`，SIGTERM 直达应用进程，触发会话落盘。
+- `docker-compose.yml` 把 `sessions/`、`output/` 挂载到宿主机；容器内 `WEB_HOST=0.0.0.0`，宿主机端口只映射到 `127.0.0.1`；`TZ` 默认 `Asia/Shanghai`（相对日期依赖本地时区）。
+- 健康检查为 `GET /api/health`（轻量，不含行程快照）；镜像 `HEALTHCHECK` 的 `start-period` 为 60s，覆盖启动时连接飞猪 / 12306 / 高德 MCP 的耗时。
+- `/api/config` 里的高德安全密钥代理地址由请求的 `Host` / `X-Forwarded-Proto` 推导，容器、自定义端口和反向代理下都能正确指向 `/_AMapService`。
+- `--profile mock` 提供无需 Key 的离线演示服务（宿主机 5181）。
+
 ## 相关文档
 
 - [README](../README.md) — 项目介绍与快速开始

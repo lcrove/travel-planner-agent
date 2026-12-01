@@ -58,6 +58,17 @@ function lastToolText(ctx: Context, toolName: string): string | undefined {
 	return undefined;
 }
 
+/** 只看最后一条用户消息之后的工具结果 (避免读到上一轮的旧结果) */
+function lastToolTextSinceLastUser(ctx: Context, toolName: string): string | undefined {
+	for (let i = ctx.messages.length - 1; i >= 0; i--) {
+		const m = ctx.messages[i]!;
+		if (m.role === "user") break;
+		if (m.role !== "toolResult" || m.toolName !== toolName) continue;
+		return m.content.map((c) => (c.type === "text" ? c.text : "")).join("");
+	}
+	return undefined;
+}
+
 const modeOf = (ctx: Context) => lastUserText(ctx).match(/\[mode:([\w-]+)\]/)?.[1];
 const mark = (ctx: Context, key: string) => lastUserText(ctx).match(new RegExp(`\\[${key}:([^\\]]*)\\]`))?.[1] ?? "";
 
@@ -169,7 +180,15 @@ function submitData(subId: string, mode: string, ctx: Context): unknown {
 	if (subId === "transport") return TRANSPORT;
 	if (subId === "destination") return destinationData(mode, ctx);
 	if (subId === "itinerary") return legData(ctx);
-	if (subId === "budget") return { suggestions: ["mock: 灵隐寺建议早到避开人流", "mock: 住宿可选湖滨, 减少市内交通"] };
+	if (subId === "budget")
+		return {
+			allocation: [
+				{ category: "门票", amount: 300, note: "mock: 按参考票价留足" },
+				{ category: "餐饮", amount: 900, note: "mock: 正餐人均 60~80" },
+				{ category: "市内交通", amount: 150, note: "mock: 地铁为主, 少量打车" },
+			],
+			suggestions: ["mock: 灵隐寺建议早到避开人流", "mock: 住宿可选湖滨, 减少市内交通"],
+		};
 	if (subId === "review") {
 		const day = Number(lastUserText(ctx).match(/第(\d+)天/)?.[1] ?? "0") || undefined;
 		return {
@@ -205,47 +224,61 @@ function respond(ctx: Context) {
 	}
 
 	// orchestrator
-	const doneNames = done;
-	if (!doneNames.includes("update_trip_request")) {
-		return fauxAssistantMessage(
-			fauxToolCall("update_trip_request", {
-				origin: "上海",
-				destination: "杭州",
-				startDate: "2026-12-05",
-				endDate: "2026-12-07",
-				travelers: 2,
-				budget: 4000,
-				currency: "CNY",
-				preferences: ["历史", "美食"],
-				events: [
-					{
-						name: "杭州漫展",
-						date: "2026-12-06",
-						startTime: "10:00",
-						endTime: "17:00",
-						venue: "杭州国际博览中心",
-						ticketPrice: 100,
-					},
-				],
-			}),
-			{ stopReason: "toolUse" },
-		);
+	// 用全量历史判断需求是否已记录: done 只统计最后一条用户消息之后的工具调用
+	const hasRequest = ctx.messages.some((m) => m.role === "toolResult" && m.toolName === "update_trip_request");
+	const mockRequest = {
+		origin: "上海",
+		destination: "杭州",
+		startDate: "2026-12-05",
+		endDate: "2026-12-07",
+		travelers: 2,
+		budget: 4000,
+		currency: "CNY",
+		preferences: ["历史", "美食"],
+		events: [
+			{
+				name: "杭州漫展",
+				date: "2026-12-06",
+				startTime: "10:00",
+				endTime: "17:00",
+				venue: "杭州国际博览中心",
+				ticketPrice: 100,
+			},
+		],
+	};
+	if (!hasRequest) {
+		return fauxAssistantMessage(fauxToolCall("update_trip_request", mockRequest), { stopReason: "toolUse" });
 	}
 
-	const planResult = lastToolText(ctx, "plan_step");
+	// 离线演示: 用户回复确认后, 带着 confirmed 重发一次需求, 清掉推测标记
+	// (真实模型会自己判断; mock 脚本不解析语义, 只看常见确认词)
+	const confirming = toolNamesSinceLastUser(ctx).length === 0 && /确认|可以|好的|没问题|都行|就这样|开始|出发|嗯/.test(lastUserText(ctx));
+	if (confirming) {
+		return fauxAssistantMessage(fauxToolCall("update_trip_request", { ...mockRequest, confirmed: true }), {
+			stopReason: "toolUse",
+		});
+	}
+
+	// 只看本轮用户回复之后的 plan_step 结果, 避免上一轮的确认提示被重复消费
+	const planResult = lastToolTextSinceLastUser(ctx, "plan_step");
 	if (planResult) {
+		let parsed: { done?: boolean; lastAction?: string } | undefined;
 		try {
-			const parsed = JSON.parse(planResult) as { done?: boolean; lastAction?: string };
-			if (parsed.done) {
-				return fauxAssistantMessage(
-					fauxText(
-						`# 杭州 3 日游方案 (mock)\n\n逐步路线规划已完成: ${parsed.lastAction ?? "交通 → 景点 → 两点交通 → 酒店/车站 → 预算/评审"}。\n\n请查看黑板中的 transport / destination / accommodation / itinerary / budget / review 分区。`,
-					),
-					{ stopReason: "stop" },
-				);
-			}
+			parsed = JSON.parse(planResult) as { done?: boolean; lastAction?: string };
 		} catch {
-			return fauxAssistantMessage(fauxText("规划步骤返回了无法解析的结果 (mock)。"), { stopReason: "stop" });
+			// 需求有未确认的推测值: 按真实流程请用户确认, 而不是报「无法解析」
+			return fauxAssistantMessage(
+				fauxText(`开始规划前还需要确认以下信息:\n\n${planResult.trim().slice(0, 600)}\n\n回复「确认」即可按以上信息继续规划 (mock)。`),
+				{ stopReason: "stop" },
+			);
+		}
+		if (parsed.done) {
+			return fauxAssistantMessage(
+				fauxText(
+					`# 杭州 3 日游方案 (mock)\n\n逐步路线规划已完成: ${parsed.lastAction ?? "交通 → 景点 → 两点交通 → 酒店/车站 → 预算/评审"}。\n\n请查看黑板中的 transport / destination / accommodation / itinerary / budget / review 分区。`,
+				),
+				{ stopReason: "stop" },
+			);
 		}
 	}
 	return fauxAssistantMessage(fauxToolCall("plan_step", {}), { stopReason: "toolUse" });

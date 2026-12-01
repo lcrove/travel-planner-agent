@@ -88,8 +88,8 @@ export const SPECIALIST_DEFS: SpecialistDef[] = [
 		id: "budget",
 		name: "预算审计师",
 		section: "budget",
-		description: "在全部路线完成后给出预算总结与省钱建议; 明细由代码核算",
-		// 只调用 collect_cost_items 看代码生成的草稿, 然后提交建议
+		description: "在全部路线完成后, 把可支配预算 (总预算 − 大交通 − 住宿 − 应急金) 分配到门票/餐饮/市内交通并给建议",
+		// 任务里已附固定支出与可支配预算; 缺失时可调用 collect_cost_items
 		softTurnLimit: 3,
 		hardTurnLimit: 5,
 		maxToolCalls: 1,
@@ -98,17 +98,26 @@ export const SPECIALIST_DEFS: SpecialistDef[] = [
 	},
 ];
 
-/** 从黑板结构化数据确定性地生成费用明细草稿 (交通×人数, 住宿×晚数×房间, 门票×人数) */
+/** 从黑板结构化数据确定性地生成固定支出 (大交通×人数, 住宿×晚数×房间) 与可支配预算 */
 function collectCostItems(state: TripState) {
 	return defineTool({
 		name: "collect_cost_items",
 		label: "汇集费用",
-		description: "从黑板中交通/住宿/景点/行程的结构化数据自动生成费用明细草稿。预算审计的第一步应调用它, 再补充餐饮、市内交通等估算项",
+		description: "返回系统核算的固定支出 (大交通+住宿)、应急金与可支配预算, 以及行程概况 (收费景点、正餐顿数、通行段数)",
 		parameters: Type.Object({}),
 		run: () => {
-			const lines = state.draftCostLines();
-			const missing = (["transport", "accommodation", "destination"] as const).filter((k) => !state.get(k));
-			return { travelers: state.request.travelers ?? 1, lines, missingSections: missing };
+			const report = state.budgetReport();
+			const missing = (["transport", "accommodation"] as const).filter((k) => !state.get(k));
+			return {
+				travelers: state.request.travelers ?? 1,
+				fixedLines: report.lines,
+				fixedTotal: report.total,
+				budget: report.budget,
+				reserve: report.reserve,
+				discretionary: report.discretionary,
+				trip: state.spendingContext(),
+				missingSections: missing,
+			};
 		},
 	});
 }

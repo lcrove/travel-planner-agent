@@ -74,6 +74,31 @@ npm run web:mock # 离线 Web 演示
 
 未配置高德 Key 时相关工具会自动跳过，规划仍可运行，但通行时间等数据会降级为估算。
 
+### Docker 一键部署
+
+需要 Docker（Desktop 或 Engine + Compose v2）。镜像基于 `node:22-bookworm-slim`，以非 root 用户运行。
+
+```bash
+cp .env.example .env      # Windows: copy .env.example .env, 然后填入模型 Key
+npm run docker:up         # 等价于 docker compose up -d --build
+# 打开 http://127.0.0.1:5180
+```
+
+- **数据持久化**：`sessions/`（会话）与 `output/`（步骤日志）挂载到宿主机，重建/升级镜像不会丢历史。
+- **只监听本机**：端口映射为 `127.0.0.1:5180`，服务持有 LLM / 高德 Key，不要直接暴露公网；确需对外访问请在前面加反向代理与鉴权。
+- **健康检查**：镜像内置 `HEALTHCHECK`，调用 `GET /api/health`；`docker compose ps` 显示 `healthy` 即就绪。
+- **时区**：默认 `TZ=Asia/Shanghai`（影响“下周五”等相对日期），可用环境变量覆盖。
+- **常用命令**：
+
+```bash
+npm run docker:logs                    # 查看日志
+npm run docker:down                    # 停止
+npm run docker:mock                    # 离线演示 (无需 Key): http://127.0.0.1:5181
+docker compose run --rm travel-planner src/index.ts --mock   # 容器内跑 CLI
+```
+
+首次启动需要连接飞猪 / 12306 / 高德 MCP，通常 10–20 秒后健康检查通过。修改 `.env` 后执行 `docker compose up -d` 重建容器生效（不需要重新 build）。
+
 ## 使用
 
 ### CLI
@@ -192,6 +217,8 @@ src/
 web/                前端 (原生 HTML/JS，无构建步骤)
 tests/              单元测试
 mcp.config.json     外部服务配置
+Dockerfile          运行镜像 (tsx 直跑 TypeScript)
+docker-compose.yml  一键部署 (端口 / 卷 / 健康检查 / mock profile)
 ```
 
 ## 开发与测试
@@ -221,7 +248,8 @@ npm run tokens -- sessions/<id>.json         # 按 agent 统计 token 消耗
 ## 路线图
 
 - [ ] 按角色分配模型（编排者用强模型，检索类专家用便宜模型）
-- [ ] 更多外部数据源与部署方式
+- [x] Docker 一键部署（`Dockerfile` + `docker-compose.yml`）
+- [ ] 更多外部数据源与公网部署（鉴权 / 多租户）
 
 ## 参与贡献
 

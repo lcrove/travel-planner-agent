@@ -198,13 +198,21 @@ export const CostLine = Type.Object({
 	estimated: Type.Optional(Type.Boolean({ description: "是否为估算 (非查询所得价格)" })),
 });
 
+/** 大模型对可支配预算 (总预算 − 大交通 − 住宿 − 应急金) 的分配建议 */
+export const BudgetAllocation = Type.Object({
+	category: Type.Union([Type.Literal("门票"), Type.Literal("餐饮"), Type.Literal("市内交通"), Type.Literal("购物"), Type.Literal("其他")]),
+	amount: Money("该类别建议总额 (全部人数、全部天数合计)"),
+	note: Type.String({ description: "怎么花, 如 '正餐人均 60~80, 小吃另计'" }),
+});
+
 export const BudgetData = Type.Object({
-	lines: Type.Array(CostLine),
+	allocation: Type.Optional(Type.Array(BudgetAllocation)),
 	suggestions: Type.Optional(Type.Array(Type.String())),
 });
 
-/** 最终预算审计: 明细由代码从行程/交通/住宿确定性生成，模型只给建议 */
+/** 最终预算审计: 固定支出由代码核算, 模型分配剩余可支配预算并给建议 */
 export const BudgetAuditData = Type.Object({
+	allocation: Type.Array(BudgetAllocation, { description: "可支配预算的分配, 合计不得超过可支配金额" }),
 	suggestions: Type.Array(Type.String()),
 });
 
@@ -234,6 +242,7 @@ export type CandidatesData = Static<typeof CandidatesData>;
 export type HotelChoice = Static<typeof HotelChoice>;
 export type LegData = Static<typeof LegData>;
 export type BudgetAuditData = Static<typeof BudgetAuditData>;
+export type BudgetAllocation = Static<typeof BudgetAllocation>;
 export type ReviewFinding = Static<typeof ReviewFinding>;
 export type ReviewData = Static<typeof ReviewData>;
 export type Attraction = Static<typeof Attraction>;

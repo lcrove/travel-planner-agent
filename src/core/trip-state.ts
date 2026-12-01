@@ -6,6 +6,7 @@ import { clusterByDistance } from "./geo-cluster.js";
 import type {
 	AccommodationData,
 	Attraction,
+	BudgetAllocation,
 	BudgetData,
 	CostLine,
 	DestinationData,
@@ -49,7 +50,7 @@ export interface SectionDataMap {
 	transport: TransportData;
 	accommodation: AccommodationData;
 	itinerary: ItineraryData;
-	budget: BudgetData & { report: BudgetReport };
+	budget: BudgetData & { lines?: CostLine[]; report: BudgetReport };
 	review: ReviewData;
 }
 export type SectionKey = keyof SectionDataMap;
@@ -156,16 +157,30 @@ export interface BudgetReport {
 	currency: string;
 	lines: (LineInput & { quantity: number; subtotal: number })[];
 	byCategory: Record<string, number>;
+	/** 明细合计; 行程预算里只含固定支出 (大交通 + 住宿) */
 	total: number;
 	perPerson?: number;
 	budget?: number;
 	remaining?: number;
 	status: "预算内" | "接近上限" | "超支" | "无预算";
+	/** 应急金比例 / 金额 (按总预算计) */
+	reserveRate?: number;
+	reserve?: number;
+	/** 可支配预算 = 总预算 − 固定支出 − 应急金, 由预算审计师分配到门票/餐饮/市内交通等 */
+	discretionary?: number;
+	allocation?: BudgetAllocation[];
+	allocatedTotal?: number;
 }
+
+/** 应急金占总预算的比例 */
+export const BUDGET_RESERVE_RATE = 0.15;
 
 const round2 = (n: number) => Math.round(n * 100) / 100;
 
-export function computeBudget(lines: LineInput[], opts: { budget?: number; travelers?: number; currency?: string } = {}): BudgetReport {
+export function computeBudget(
+	lines: LineInput[],
+	opts: { budget?: number; travelers?: number; currency?: string; reserveRate?: number; allocation?: BudgetAllocation[] } = {},
+): BudgetReport {
 	const withSub = lines.map((l) => {
 		const quantity = l.quantity ?? 1;
 		return { ...l, quantity, subtotal: round2(l.unitPrice * quantity) };
@@ -173,8 +188,8 @@ export function computeBudget(lines: LineInput[], opts: { budget?: number; trave
 	const byCategory: Record<string, number> = {};
 	for (const l of withSub) byCategory[l.category] = round2((byCategory[l.category] ?? 0) + l.subtotal);
 	const total = round2(withSub.reduce((s, l) => s + l.subtotal, 0));
-	const { budget, travelers } = opts;
-	return {
+	const { budget, travelers, reserveRate } = opts;
+	const report: BudgetReport = {
 		currency: opts.currency ?? "CNY",
 		lines: withSub,
 		byCategory,
@@ -184,6 +199,38 @@ export function computeBudget(lines: LineInput[], opts: { budget?: number; trave
 		remaining: budget !== undefined ? round2(budget - total) : undefined,
 		status: budget === undefined ? "无预算" : total > budget ? "超支" : total > budget * 0.9 ? "接近上限" : "预算内",
 	};
+	if (reserveRate !== undefined && budget !== undefined) {
+		report.reserveRate = reserveRate;
+		report.reserve = Math.round(budget * reserveRate);
+		report.discretionary = round2(budget - total - report.reserve);
+		// 固定支出超过总预算才算超支; 挤占应急金算接近上限
+		report.status = total > budget ? "超支" : report.discretionary < 0 ? "接近上限" : "预算内";
+	}
+	if (opts.allocation?.length) {
+		report.allocation = opts.allocation;
+		report.allocatedTotal = round2(opts.allocation.reduce((s, a) => s + a.amount, 0));
+	}
+	return report;
+}
+
+/**
+ * 可支配预算的分配不得超过可支配金额: 超出时按比例缩减 (模型给的是建议, 代码保证总额守恒)。
+ * 可支配金额 <= 0 时分配全部归零。
+ */
+export function fitAllocation(allocation: BudgetAllocation[], discretionary: number | undefined): BudgetAllocation[] {
+	if (discretionary === undefined) return allocation;
+	const sum = allocation.reduce((s, a) => s + a.amount, 0);
+	if (sum <= discretionary + 1) return allocation;
+	const k = discretionary > 0 ? discretionary / sum : 0;
+	return allocation.map((a) => ({ ...a, amount: Math.floor(a.amount * k) }));
+}
+
+/** 预算一句话 (给子 agent 任务上下文用) */
+export function budgetBrief(r: BudgetReport | undefined): string {
+	if (!r) return "尚未产生费用";
+	if (r.budget === undefined) return `固定支出 (大交通+住宿) ${r.total}, 未设置总预算`;
+	if (r.discretionary === undefined) return `固定支出 ${r.total}/${r.budget} (${r.status})`;
+	return `总预算 ${r.budget}, 固定支出 (大交通+住宿) ${r.total}, 应急金 ${r.reserve}, 可支配 ${r.discretionary} (${r.status})`;
 }
 
 // ---------------- TripState ----------------
@@ -204,6 +251,12 @@ export class TripState {
 		s.assumedTurn = json.assumedTurn ?? 0;
 		s.plan = json.plan;
 		s.steps = json.steps ?? [];
+		// 旧会话的预算按逐笔口径核算: 按新口径 (固定支出 + 应急金 + 可支配) 重算, 保留建议
+		const budget = s.sections.budget;
+		if (budget && budget.data.report?.reserveRate === undefined) {
+			const report = s.budgetReport(budget.data.allocation);
+			s.sections.budget = { ...budget, data: { ...budget.data, lines: s.draftCostLines(), report, allocation: report.allocation } };
+		}
 		if (s.plan) {
 			s.plan.days = s.plan.days ?? [];
 			s.plan.scheduled = s.plan.scheduled ?? [];
@@ -316,7 +369,6 @@ export class TripState {
 								activity: `${modeLabel(s.transit.mode)} ${s.transit.minutes} 分钟`,
 								kind: "transit",
 								transport: s.transit.detail,
-								costPerPerson: s.transit.costPerPerson && s.transit.costPerPerson > 0 ? s.transit.costPerPerson : undefined,
 							});
 							// 活动类站点可能提前到达, 等待到活动开始
 							if (minutesOfTime(s.start) > minutesOfTime(arrival) + 1) {
@@ -329,7 +381,8 @@ export class TripState {
 							place: s.place,
 							activity: s.activity,
 							kind: kindOf(s.kind),
-							costPerPerson: s.costPerPerson,
+							// 只保留门票参考价; 餐费/市内交通不逐笔核算 (由预算审计师整体分配)
+							costPerPerson: s.kind === "sight" || s.kind === "event" ? s.costPerPerson : undefined,
 						});
 						cursor = s.end ?? s.start;
 					}
@@ -356,10 +409,9 @@ export class TripState {
 					if (cursor && minutesOfTime(transitStart) > minutesOfTime(cursor) + 1) {
 						lines.push(`| ${cursor}–${transitStart} | 自由活动 | 未单列安排 | |`);
 					}
-					const tcost = s.transit.costPerPerson && s.transit.costPerPerson > 0 ? ` · 人均 ¥${s.transit.costPerPerson}` : "";
 					const detail = s.transit.detail ? ` · ${s.transit.detail}` : "";
 					lines.push(
-						`| ${transitStart}–${arrival} | 通行 | ${s.transit.from} → ${s.place} | ${modeLabel(s.transit.mode)} ${s.transit.minutes} 分钟${detail}${tcost} |`,
+						`| ${transitStart}–${arrival} | 通行 | ${s.transit.from} → ${s.place} | ${modeLabel(s.transit.mode)} ${s.transit.minutes} 分钟${detail} |`,
 					);
 					if (minutesOfTime(s.start) > minutesOfTime(arrival) + 1) {
 						lines.push(`| ${arrival}–${s.start} | 自由活动 | 等待活动开始 | |`);
@@ -377,7 +429,7 @@ export class TripState {
 									: s.kind === "free"
 										? "自由活动"
 										: "车站";
-				const cost = s.costPerPerson && s.costPerPerson > 0 ? `人均 ¥${s.costPerPerson}` : "";
+				const cost = (s.kind === "sight" || s.kind === "event") && s.costPerPerson && s.costPerPerson > 0 ? `门票 ¥${s.costPerPerson}` : "";
 				const time = s.end && s.end !== s.start ? `${s.start}–${s.end}` : s.start;
 				lines.push(`| ${time} | ${label} | ${s.place} · ${s.activity} | ${cost} |`);
 				cursor = s.end ?? s.start;
@@ -399,9 +451,8 @@ export class TripState {
 	// ---------------- 预算 ----------------
 
 	/**
-	 * 根据黑板上的结构化数据, 确定性地生成费用明细:
-	 * 大交通按人数, 住宿按晚数×房间, 行程中实际发生的门票/餐费/市内交通按人数。
-	 * 目的地候选景点不再全量计入, 避免与逐笔行程重复。
+	 * 固定支出明细 (确定性): 大交通按人数, 住宿按晚数×房间。
+	 * 门票/餐饮/市内交通不逐笔核算 (价格多为估算), 由预算审计师在可支配预算内给出分配建议。
 	 */
 	draftCostLines(): CostLine[] {
 		const travelers = this.request.travelers ?? 1;
@@ -414,43 +465,44 @@ export class TripState {
 		if (a && a.nights > 0) {
 			lines.push({ category: "住宿", name: `${a.recommended.name} (${a.rooms}间×${a.nights}晚)`, unitPrice: a.recommended.pricePerNight, quantity: a.rooms * a.nights });
 		}
-		const itinerary = this.get("itinerary")?.data;
-		// 有增量路线时, 市内交通以 RouteStop.transit 为准, 避免和行程里的 transit item 重复
-		const transitFromPlan = Boolean(this.plan);
-		for (const item of itinerary?.days.flatMap((d) => d.items) ?? []) {
-			const cost = item.costPerPerson ?? 0;
-			if (cost <= 0) continue;
-			const cat: CostLine["category"] | undefined =
-				item.kind === "sight"
-					? "门票"
-					: item.kind === "meal"
-						? "餐饮"
-						: item.kind === "transit" && !transitFromPlan
-							? "市内交通"
-							: undefined;
-			if (!cat) continue;
-			lines.push({ category: cat, name: item.place, unitPrice: cost, quantity: travelers });
-		}
-		// 市内交通记在 RouteStop.transit 上 (target item 的 costPerPerson 是门票/餐费, 不能混用)
-		for (const stop of this.plan?.days.flatMap((d) => d.stops) ?? []) {
-			const transit = stop.transit;
-			if (!transit?.costPerPerson || transit.costPerPerson <= 0) continue;
-			lines.push({
-				category: "市内交通",
-				name: `${transit.from}→${stop.place}`,
-				unitPrice: transit.costPerPerson,
-				quantity: travelers,
-			});
-		}
 		return lines;
 	}
 
-	/** 重算预算并写入 budget 分区 */
-	refreshBudget(author = "route-planner", summaryPrefix = "") {
-		const lines = this.draftCostLines();
+	/** 按当前黑板计算预算报告 (固定支出 + 应急金 + 可支配), 可附带模型给的分配 */
+	budgetReport(allocation?: BudgetAllocation[]): BudgetReport {
 		const { budget, travelers, currency } = this.request;
-		const report = computeBudget(lines, { budget, travelers, currency });
-		this.write("budget", author, `${summaryPrefix}${renderBudgetTable(report)}`, { lines, report });
+		const opts = { budget, travelers, currency, reserveRate: BUDGET_RESERVE_RATE };
+		const base = computeBudget(this.draftCostLines(), opts);
+		if (!allocation?.length) return base;
+		return computeBudget(this.draftCostLines(), { ...opts, allocation: fitAllocation(allocation, base.discretionary) });
+	}
+
+	/** 给预算审计师参考的行程概况: 景点票价 (研究员给出的参考价)、正餐次数、非步行通行段数 */
+	spendingContext(): { days: number; tickets: { name: string; price: number }[]; ticketTotal: number; meals: number; transitLegs: number } {
+		const travelers = this.request.travelers ?? 1;
+		const stops = this.plan?.days.flatMap((d) => d.stops) ?? [];
+		const tickets = stops
+			.filter((s) => (s.kind === "sight" || s.kind === "event") && (s.costPerPerson ?? 0) > 0)
+			.map((s) => ({ name: s.place, price: s.costPerPerson! }));
+		return {
+			days: this.plan?.days.length ?? 0,
+			tickets,
+			ticketTotal: tickets.reduce((n, t) => n + t.price, 0) * travelers,
+			meals: stops.filter((s) => s.kind === "meal").length,
+			transitLegs: stops.filter((s) => s.transit && s.transit.mode !== "walk" && s.transit.minutes > 0).length,
+		};
+	}
+
+	/** 重算预算并写入 budget 分区 (保留已有的分配建议) */
+	refreshBudget(author = "route-planner", summaryPrefix = "") {
+		const prev = this.get("budget")?.data;
+		const report = this.budgetReport(prev?.allocation);
+		this.write("budget", author, `${summaryPrefix}${renderBudgetTable(report)}`, {
+			lines: this.draftCostLines(),
+			report,
+			allocation: report.allocation,
+			suggestions: prev?.suggestions,
+		});
 		return report;
 	}
 
@@ -488,7 +540,7 @@ export class TripState {
 			}
 			if (p.scheduled.length) lines.push(`- 已安排景点: ${p.scheduled.join("、")}`);
 			const report = this.get("budget")?.data.report;
-			if (report) lines.push(`- 预算: ${report.total} ${report.currency}${report.budget !== undefined ? ` / ${report.budget} (${report.status})` : ""}`);
+			if (report) lines.push(`- 预算: ${budgetBrief(report)}`);
 		}
 		const keys = Object.keys(this.sections) as SectionKey[];
 		if (keys.length) {
@@ -593,7 +645,7 @@ export class TripState {
 			if (attractions.length) lines.push("## 地点坐标", ...attractions.map((a) => `- ${a.name}: ${a.location ?? "未知"}`));
 		}
 
-		if (report) lines.push("## 预算", `- 合计 ${report.total} ${report.currency}${report.budget !== undefined ? ` / ${report.budget} (${report.status})` : ""}`);
+		if (report) lines.push("## 预算", `- ${budgetBrief(report)}`);
 		if (agentId !== "budget" && agentId !== "transport") {
 			const findings = this.reviewFindings().slice(-5);
 			if (findings.length) {
@@ -746,20 +798,27 @@ function modeLabel(mode: RouteTransit["mode"]): string {
 	return { walk: "步行", transit: "公共交通", driving: "驾车", train: "火车", other: "通行" }[mode];
 }
 
-/** 预算明细表格 + 合计 (代码核算, 供摘要和最终预算分区共用) */
+/** 预算表: 固定支出明细 + 应急金 + 可支配预算及其分配 (代码核算, 供摘要和最终预算分区共用) */
 export function renderBudgetTable(r: BudgetReport): string {
-	const rows = r.lines.map((l) => `| ${l.category} | ${l.name}${l.estimated && !l.name.includes("估算") ? " (估算)" : ""} | ${l.unitPrice} × ${l.quantity} | ${l.subtotal} |`);
-	const cats = Object.entries(r.byCategory).map(([k, v]) => `${k} ${v}`).join(" · ");
-	return [
-		`#### 费用明细 (系统核算, ${r.currency})`,
+	const rows = r.lines.map((l) => `| ${l.category} | ${l.name} | ${l.unitPrice} × ${l.quantity} | ${l.subtotal} |`);
+	const out = [
+		`#### 固定支出 (系统核算, ${r.currency})`,
 		"| 类别 | 项目 | 单价 × 数量 | 小计 |",
 		"|---|---|---|---|",
 		...rows,
 		"",
-		`**分类小计**: ${cats}`,
-		`**合计**: ${r.total}${r.perPerson !== undefined ? ` · 人均 ${r.perPerson}` : ""}` +
-			(r.budget !== undefined ? ` · 预算 ${r.budget} · 剩余 ${r.remaining} · **${r.status}**` : ""),
-	].join("\n");
+		`**固定支出合计**: ${r.total}`,
+	];
+	if (r.budget !== undefined && r.discretionary !== undefined) {
+		out.push(
+			`**总预算** ${r.budget} − 固定支出 ${r.total} − 应急金 ${r.reserve} (${Math.round((r.reserveRate ?? 0) * 100)}%) = **可支配 ${r.discretionary}** · ${r.status}`,
+		);
+	} else if (r.budget !== undefined) out.push(`**总预算** ${r.budget} · 剩余 ${r.remaining} · **${r.status}**`);
+	if (r.allocation?.length) {
+		out.push("", "#### 可支配预算分配 (建议)", "| 类别 | 建议金额 | 说明 |", "|---|---|---|", ...r.allocation.map((a) => `| ${a.category} | ${a.amount} | ${a.note} |`));
+		out.push("", `分配合计 ${r.allocatedTotal}${r.discretionary !== undefined ? ` / 可支配 ${r.discretionary}` : ""}`);
+	}
+	return out.join("\n");
 }
 
 function stripUndefined<T extends object>(o: T): Partial<T> {

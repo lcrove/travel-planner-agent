@@ -204,10 +204,12 @@ export function evaluateTrip(trip: TripStateJSON): EvalResult {
 	const report = trip.sections.budget?.data.report;
 	let budgetScore = 100;
 	if (report?.budget) {
-		const use = report.total / report.budget;
+		// 固定支出 + 模型分配的可支配花费 + 应急金 (未分配时只看固定支出)
+		const spend = report.total + (report.allocatedTotal ?? 0) + (report.allocatedTotal !== undefined ? (report.reserve ?? 0) : 0);
+		const use = spend / report.budget;
 		if (use > 1) {
 			budgetScore = Math.max(0, 100 - (use - 1) * 200);
-			add("预算", 100 - budgetScore, `超支 ${(use * 100 - 100).toFixed(0)}% (${report.total}/${report.budget})`);
+			add("预算", 100 - budgetScore, `超支 ${(use * 100 - 100).toFixed(0)}% (${spend}/${report.budget})`);
 		} else if (use < 0.25) {
 			budgetScore = 85;
 			add("预算", 15, `预算只用了 ${(use * 100).toFixed(0)}%, 可以适当升级住宿/餐饮`);

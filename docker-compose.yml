@@ -1,0 +1,44 @@
+name: travel-planner
+
+services:
+  travel-planner:
+    build: .
+    image: travel-planner-agent:latest
+    container_name: travel-planner
+    init: true
+    env_file:
+      - .env
+    environment:
+      # 容器内监听所有网卡, 宿主机只映射到 127.0.0.1 (服务持有 LLM / 高德 Key)
+      WEB_HOST: 0.0.0.0
+      WEB_PORT: ${WEB_PORT:-5180}
+      TZ: ${TZ:-Asia/Shanghai}
+    ports:
+      - "127.0.0.1:${WEB_PORT:-5180}:${WEB_PORT:-5180}"
+    volumes:
+      # 会话与步骤日志持久化到宿主机 (升级镜像不丢历史)
+      - ./sessions:/app/sessions
+      - ./output:/app/output
+    restart: unless-stopped
+    stop_grace_period: 60s
+
+  # 离线演示: docker compose --profile mock up -d --build
+  # 使用脚本化假模型, 不需要任何 API Key, 监听 http://127.0.0.1:5181
+  travel-planner-mock:
+    profiles: ["mock"]
+    build: .
+    image: travel-planner-agent:latest
+    container_name: travel-planner-mock
+    init: true
+    environment:
+      WEB_HOST: 0.0.0.0
+      WEB_PORT: 5180
+      TZ: ${TZ:-Asia/Shanghai}
+    command: ["src/web/server.ts", "--mock"]
+    ports:
+      - "127.0.0.1:5181:5180"
+    volumes:
+      - ./sessions:/app/sessions
+      - ./output:/app/output
+    restart: unless-stopped
+    stop_grace_period: 60s

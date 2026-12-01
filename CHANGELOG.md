@@ -7,6 +7,7 @@
 
 ### 新增
 
+- **Docker 一键部署**：新增 `Dockerfile`（node:22-bookworm-slim，非 root，tsx 直跑 TypeScript）、`docker-compose.yml`（`sessions/`、`output/` 持久化，端口仅映射到宿主机 127.0.0.1，`restart: unless-stopped`，`--profile mock` 离线演示）与 `.dockerignore`；`npm run docker:up|down|logs|mock` 快捷命令。镜像内置 HEALTHCHECK 调用新增的轻量 `GET /api/health`。影响 `src/web/server.ts`：监听地址支持 `WEB_HOST`（默认仍为 127.0.0.1，容器内设为 0.0.0.0）；`/api/config` 的高德安全密钥代理地址改为按请求 `Host` / `X-Forwarded-Proto` 推导，容器、自定义端口与反向代理下均可用。README 增加部署章节，`docs/architecture.md` 增加部署说明。
 - **行程质量评测** `npm run eval`（`src/scripts/evaluate.ts`, 方法见 `docs/evaluation.md`）：规则化打分，可行性 35% / 合理性 25% / 个性化 15% / 预算 10% / 数据可信度 15%，输出扣分明细与多次运行对比。
 - **分环节耗时统计** `npm run stats`（`src/scripts/phase-stats.ts`）：启动/需求解析/研究阶段三分支/逐天排程/收尾/编排者轮次，多次运行取均值/最小/最大。
 - **大景区多出入口**：高德地理编码的多个结果作为出入口，进出各取最近；**酒店按景点分布选址**：按景点最密集片区检索飞猪酒店（带坐标）+ 汇合后按候选景点平均通勤重排。新版 6 次运行全程通行从平均 556 分钟降到 439 分钟（−21%），每个景点分摊的通行 67→45 分钟（−33%）。
@@ -30,6 +31,7 @@
 
 ### 修复
 
+- **离线 mock 演示被需求确认拦截**：mock 脚本固定注入推测的偏好/活动，`plan_step` 拒绝开始后 mock 误报「无法解析」，导致 `npm run mock` / `npm run web:mock` 用 README 里的示例查询跑不完。现在 mock 遇到确认提示会向用户复述推测值，用户回复「确认」后带 `confirmed: true` 重发需求并继续规划；影响 `src/mock/mock-llm.ts`。已在容器内验证「两轮确认」与「一次说全」两种流程都走到 `phase=done`、17 步、6 个分区。
 - **出发地漏记**：模型偶尔漏传用户原话里的出发地，导致 `plan_step` 报「缺少出发地」；`update_trip_request` 现在从「从X去/到/飞」兜底提取，并在日期校验失败时提示一次传全所有字段。
 - **plan_step 失败熔断**：子 agent 配置错误（如不支持的思考档位返回 400）时，编排者曾连续重试 40+ 次、消耗 90 万 token；连续失败 3 次后禁止继续调用并要求向用户说明。
 - **思考档位兼容**：MiMo/DeepSeek 只接受 `none|low|medium|high`，`minimal`/`xhigh` 会返回 400；现在自动映射为 `low`/`high`。

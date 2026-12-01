@@ -12,7 +12,7 @@ import {
 	routeAfterStopLeg,
 	type PlanStepGraphStateT,
 } from "../src/core/route-planner.js";
-import { TripState } from "../src/core/trip-state.js";
+import { fitAllocation, TripState } from "../src/core/trip-state.js";
 import type { Attraction, LegData } from "../src/core/schemas.js";
 
 function buildState(): TripState {
@@ -108,7 +108,7 @@ test("逐日时间线明确区分通行和游览, 并标注通行耗时", () => 
 	const md = s.renderItineraryTimeline();
 	assert.match(md, /逐日时间线/);
 	assert.match(md, /\| 通行 \| 杭州东 → 收费景点 \| 公共交通 20 分钟/);
-	assert.match(md, /\| 游览 \| 收费景点 · 游览 \| 人均 ¥50/);
+	assert.match(md, /\| 游览 \| 收费景点 · 游览 \| 门票 ¥50/);
 });
 
 test("固定活动: 提前到达时单列等待时间, 活动票计入预算", () => {
@@ -129,9 +129,10 @@ test("固定活动: 提前到达时单列等待时间, 活动票计入预算", (
 	s.syncItinerary();
 	const md = s.renderItineraryTimeline();
 	assert.match(md, /\| 09:20–10:00 \| 自由活动 \| 等待活动开始 \|/);
-	assert.match(md, /\| 10:00–17:00 \| 活动 \| 杭州国际博览中心 · 参加活动 \| 人均 ¥100 \|/);
-	const lines = s.draftCostLines();
-	assert.ok(lines.some((l) => l.category === "门票" && l.name === "杭州国际博览中心" && l.unitPrice === 100));
+	assert.match(md, /\| 10:00–17:00 \| 活动 \| 杭州国际博览中心 · 参加活动 \| 门票 ¥100 \|/);
+	const ctx = s.spendingContext();
+	assert.ok(ctx.tickets.some((t) => t.name === "杭州国际博览中心" && t.price === 100), "活动门票作为分配参考");
+	assert.ok(!s.draftCostLines().some((l) => l.category === "门票"), "门票不进入固定支出");
 });
 
 test("leg 时间线可确定性修正: 到达早于用餐结束不再触发模型重试", () => {
@@ -195,21 +196,50 @@ test("子 agent 运行日志持久化并在 fromJSON 恢复", () => {
 	assert.equal(restored.steps[0]!.transcriptPath, "output/steps/x/001-destination.json");
 });
 
-test("预算推导: 门票/餐费/市内交通逐笔记一次, 目的地候选不重复计入", () => {
+test("预算口径: 只核算大交通+住宿, 预留 15% 应急金, 其余为可支配", () => {
 	const s = buildState();
 	const lines = s.draftCostLines();
-	const by = (category: string) => lines.filter((l) => l.category === category);
+	assert.deepEqual([...new Set(lines.map((l) => l.category))].sort(), ["交通", "住宿"].sort(), "门票/餐饮/市内交通不逐笔核算");
 
-	assert.equal(by("交通").length, 2);
-	assert.equal(by("住宿").length, 1);
-	assert.equal(by("门票").length, 1, "收费景点只在行程里计一次");
-	assert.equal(by("门票")[0]!.name, "收费景点");
-	assert.equal(by("餐饮").length, 1);
-	assert.equal(by("市内交通").length, 2, "两段有费用的 leg");
+	const r = s.budgetReport();
+	// 往返 (65+74)×2 + 住宿 400×2
+	assert.equal(r.total, 65 * 2 + 74 * 2 + 400 * 2);
+	assert.equal(r.reserve, 600, "4000 × 15%");
+	assert.equal(r.discretionary, 4000 - r.total - 600);
+	assert.equal(r.status, "预算内");
 
-	// 收费景点门票 50×2, 餐厅 80×2, 两段市内交通 5×2
-	const total = lines.reduce((n, l) => n + l.unitPrice * l.quantity, 0);
-	assert.equal(total, 65 * 2 + 74 * 2 + 400 * 2 + 50 * 2 + 80 * 2 + 5 * 2 + 5 * 2);
+	// 行程概况: 收费景点作为分配参考
+	assert.equal(s.spendingContext().tickets.length, 1);
+	assert.equal(s.spendingContext().ticketTotal, 100);
+});
+
+test("预算分配: 超过可支配预算时按比例缩减, 不足时全部归零", () => {
+	const s = buildState();
+	const disc = s.budgetReport().discretionary!;
+	const r = s.budgetReport([
+		{ category: "餐饮", amount: disc, note: "" },
+		{ category: "门票", amount: disc, note: "" },
+	]);
+	assert.ok(r.allocatedTotal! <= disc, "分配合计不超过可支配");
+	assert.equal(r.allocation!.length, 2);
+
+	assert.deepEqual(
+		fitAllocation([{ category: "餐饮", amount: 100, note: "" }], -50).map((a) => a.amount),
+		[0],
+	);
+	assert.deepEqual(
+		fitAllocation([{ category: "餐饮", amount: 100, note: "" }], 500).map((a) => a.amount),
+		[100],
+		"未超出时原样保留",
+	);
+});
+
+test("固定支出超过总预算才算超支; 挤占应急金算接近上限", () => {
+	const s = buildState();
+	s.request.budget = 1100; // 固定支出 1078, 应急金 165 → 可支配 < 0
+	assert.equal(s.budgetReport().status, "接近上限");
+	s.request.budget = 1000;
+	assert.equal(s.budgetReport().status, "超支");
 });
 
 test("评审 findings 按 day+place+issue 去重", () => {

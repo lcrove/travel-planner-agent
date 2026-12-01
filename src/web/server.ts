@@ -13,7 +13,8 @@
  *
  * 地图: 前端直接加载高德 JS API 2.0 渲染, 根据 SSE 中的工具调用事件实时绘制路线/地点,
  *       根据 plan 事件 (行程版本) 绘制每日路线并对比变化。
- * 只监听 127.0.0.1: 服务持有 LLM / 高德的 key, 不应暴露到局域网。
+ * 默认只监听 127.0.0.1: 服务持有 LLM / 高德的 key, 不应直接暴露到局域网。
+ * 容器部署时通过 WEB_HOST=0.0.0.0 监听容器网卡, 并把端口映射限制在宿主机 127.0.0.1。
  */
 import "dotenv/config";
 import { readFile } from "node:fs/promises";
@@ -32,7 +33,7 @@ import { STUB_TOOLS } from "../tools/stubs.js";
 import { ItineraryTracker } from "./itinerary-tracker.js";
 
 const PORT = Number(process.env.WEB_PORT) || 5180;
-const HOST = "127.0.0.1";
+const HOST = process.env.WEB_HOST || "127.0.0.1";
 const WEB_ROOT = resolve(process.cwd(), "web");
 const mock = process.argv.includes("--mock");
 
@@ -112,6 +113,13 @@ function json(res: ServerResponse, status: number, data: unknown) {
 	res.end(JSON.stringify(data));
 }
 
+/** 浏览器实际访问本站的来源 (兼容反向代理的 X-Forwarded-Proto / Host) */
+function requestOrigin(req: IncomingMessage): string {
+	const proto = String(req.headers["x-forwarded-proto"] ?? "http").split(",")[0].trim();
+	const host = String(req.headers["x-forwarded-host"] ?? req.headers.host ?? `${HOST}:${PORT}`).split(",")[0].trim();
+	return `${proto}://${host}`;
+}
+
 const MIME: Record<string, string> = {
 	".html": "text/html; charset=utf-8",
 	".js": "text/javascript; charset=utf-8",
@@ -180,7 +188,17 @@ const server = createServer(async (req, res) => {
 				return json(res, 200, {
 					amapKey: AMAP_JS_KEY,
 					// 配置了安全密钥时走服务端代理 (推荐); 否则前端不设置安全配置 (仅适用于旧版 Key)
-					amapServiceHost: AMAP_SECURITY_KEY ? `http://${HOST}:${PORT}/_AMapService` : null,
+					// 用请求的 Host 拼代理地址: 容器 / 反向代理 / 自定义端口下浏览器仍能访问
+					amapServiceHost: AMAP_SECURITY_KEY ? `${requestOrigin(req)}/_AMapService` : null,
+				});
+			case "GET /api/health":
+				// 轻量健康检查 (容器 HEALTHCHECK 使用), 不含行程快照
+				return json(res, 200, {
+					ok: true,
+					model: `${model.provider}/${model.id}`,
+					mock,
+					running: orchestrator.running,
+					providers: registry.status.map((s) => ({ id: s.id, status: s.status })),
 				});
 		}
 		if (url.pathname.startsWith("/_AMapService/")) return proxyAmap(req, res, url);

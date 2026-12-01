@@ -1,0 +1,19 @@
+# 依赖与本地环境
+node_modules
+.env
+.env.*
+!.env.example
+
+# 运行产物 (通过 compose 挂载卷持久化, 不进镜像)
+output
+sessions
+
+# 开发与仓库文件
+.git
+.gitignore
+.claude
+docs
+tests
+*.log
+.idea
+.vscode

@@ -16,7 +16,11 @@
     "web:mock": "tsx src/web/server.ts --mock",
     "stats": "tsx src/scripts/phase-stats.ts",
     "tokens": "tsx src/scripts/tokens.ts",
-    "eval": "tsx src/scripts/evaluate.ts"
+    "eval": "tsx src/scripts/evaluate.ts",
+    "docker:up": "docker compose up -d --build",
+    "docker:down": "docker compose down",
+    "docker:logs": "docker compose logs -f travel-planner",
+    "docker:mock": "docker compose --profile mock up -d --build travel-planner-mock"
   },
   "engines": {
     "node": ">=20"
