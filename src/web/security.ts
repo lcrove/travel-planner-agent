@@ -2,6 +2,7 @@
  * Web 层通用安全工具: 客户端 IP、Origin 校验、滑动窗口限流、高德代理路径白名单。
  * 保持纯函数/无 I/O, 便于单元测试; HTTP 编排留给 server.ts。
  */
+import { createHash, timingSafeEqual } from "node:crypto";
 import type { IncomingHttpHeaders } from "node:http";
 
 export type RequestInfo = {
@@ -74,6 +75,29 @@ export function isOriginAllowed(origin: string | null, allowedOrigins: string[])
 	if (configured.length > 0) return configured.includes(normalized);
 	const host = new URL(normalized).hostname;
 	return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+}
+
+function safeEqual(a: string, b: string): boolean {
+	// 先做定长哈希再比较, 避免长度/内容泄露的时序差异
+	return timingSafeEqual(createHash("sha256").update(a).digest(), createHash("sha256").update(b).digest());
+}
+
+/** 校验 HTTP Basic Auth; header 为空或格式不对时返回 false */
+export function basicAuthOk(header: string | undefined, user: string, pass: string): boolean {
+	if (!header) return false;
+	const match = /^Basic\s+(.+)$/i.exec(header.trim());
+	if (!match) return false;
+	let decoded: string;
+	try {
+		decoded = Buffer.from(match[1]!, "base64").toString("utf-8");
+	} catch {
+		return false;
+	}
+	const sep = decoded.indexOf(":");
+	if (sep < 0) return false;
+	const gotUser = decoded.slice(0, sep);
+	const gotPass = decoded.slice(sep + 1);
+	return safeEqual(gotUser, user) && safeEqual(gotPass, pass);
 }
 
 /** 解析 Cookie 头; 忽略非法编码, 不抛异常 */
