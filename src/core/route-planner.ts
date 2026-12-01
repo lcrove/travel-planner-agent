@@ -2311,7 +2311,9 @@ export class RoutePlanner {
 		const id = `${Date.now()}-${Math.random().toString(36).slice(2, 8)}`;
 		const phase = state.plan?.phase ?? "transport";
 		const seq = String(state.steps.length + 1).padStart(3, "0");
-		const transcriptPath = resolve(process.cwd(), "output", "steps", this.opts.getSessionId(), `${seq}-${spec.id}-${id}.json`);
+		// 落地项目/容器可通过 OUTPUT_DIR 把转录写到可写的临时目录, 再由上层归档
+		const outputRoot = process.env.OUTPUT_DIR ? resolve(process.env.OUTPUT_DIR) : resolve(process.cwd(), "output");
+		const transcriptPath = resolve(outputRoot, "steps", this.opts.getSessionId(), `${seq}-${spec.id}-${id}.json`);
 		const startedAt = Date.now();
 		try {
 			const result = await runSubAgent(spec, task, {
