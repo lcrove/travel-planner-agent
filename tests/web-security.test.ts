@@ -1,17 +1,12 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
-	basicAuthOk,
 	clientIp,
-	isDirectLocalRequest,
-	isLoopbackAddress,
 	isOriginAllowed,
 	normalizeOrigin,
-	parseCookies,
 	requestOrigin,
 	requestOriginHeader,
 	resolveAmapProxyPath,
-	serializeCookie,
 	SlidingWindowRateLimiter,
 } from "../src/web/security.js";
 
@@ -83,44 +78,6 @@ test("requestOrigin: 兼容反向代理头并提供回退", () => {
 	assert.equal(requestOrigin(req, "127.0.0.1:5180"), "https://travel.example.com");
 	assert.equal(requestOrigin({ headers: { host: "127.0.0.1:5180" } }, "127.0.0.1:5180"), "http://127.0.0.1:5180");
 	assert.equal(requestOrigin({ headers: {} }, "127.0.0.1:5180"), "http://127.0.0.1:5180");
-});
-
-test("Basic Auth: 正确凭据通过, 缺失/错误/格式异常拒绝", () => {
-	const basic = (s: string) => `Basic ${Buffer.from(s).toString("base64")}`;
-	assert.equal(basicAuthOk(basic("alice:secret"), "alice", "secret"), true);
-	assert.equal(basicAuthOk(basic("alice:secret:with:colon"), "alice", "secret:with:colon"), true);
-	assert.equal(basicAuthOk(basic("alice:wrong"), "alice", "secret"), false);
-	assert.equal(basicAuthOk(basic("bob:secret"), "alice", "secret"), false);
-	assert.equal(basicAuthOk(undefined, "alice", "secret"), false);
-	assert.equal(basicAuthOk("Bearer abc", "alice", "secret"), false);
-	assert.equal(basicAuthOk(basic("no-colon"), "alice", "secret"), false);
-	assert.equal(basicAuthOk(`Basic ${Buffer.from("alice:secret").toString("base64")}`, "alice", "secret"), true);
-});
-
-test("Cookie: 解析/序列化, 默认 HttpOnly + SameSite=Lax", () => {
-	assert.deepEqual(parseCookies("a=1; b=hello%20world; broken"), { a: "1", b: "hello world" });
-	assert.deepEqual(parseCookies(undefined), {});
-	const cookie = serializeCookie("tp_visitor", "abc-123", { secure: true });
-	assert.match(cookie, /tp_visitor=abc-123/);
-	assert.match(cookie, /HttpOnly/);
-	assert.match(cookie, /SameSite=Lax/);
-	assert.match(cookie, /Secure/);
-	assert.match(cookie, /Path=\//);
-});
-
-test("本机直连判定: 环回地址且没有代理头", () => {
-	assert.equal(isLoopbackAddress("127.0.0.1"), true);
-	assert.equal(isLoopbackAddress("::1"), true);
-	assert.equal(isLoopbackAddress("::ffff:127.0.0.1"), true);
-	assert.equal(isLoopbackAddress("10.0.0.1"), false);
-	assert.equal(isLoopbackAddress(undefined), false);
-
-	const direct = { headers: {}, socket: { remoteAddress: "127.0.0.1" } };
-	const proxied = { headers: { "x-forwarded-for": "1.2.3.4" }, socket: { remoteAddress: "127.0.0.1" } };
-	const remote = { headers: {}, socket: { remoteAddress: "10.0.0.8" } };
-	assert.equal(isDirectLocalRequest(direct), true);
-	assert.equal(isDirectLocalRequest(proxied), false);
-	assert.equal(isDirectLocalRequest(remote), false);
 });
 
 test("滑动窗口限流: 超过上限拒绝, 窗口过去后恢复", () => {

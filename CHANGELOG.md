@@ -5,6 +5,12 @@
 
 ## [Unreleased]
 
+### 开源 / 落地拆分（2026-12-02）
+
+- **开源版恢复单用户**：移除访客 Cookie 隔离、并发排队、配额与预算熔断、HTTP Basic Auth、多实例会话管理及其集成测试；Web 端回到单一 orchestrator，保留安全代理/响应头、日志、重启恢复、清理备份、共享缓存与熔断、失败兜底等基础能力。
+- **可复用内核**：新增 `tsconfig.core.json`、`src/core/index.ts` 与 `npm run build:core` / `npm run pack:core`，把 core/agents/prompts/tools/integrations/mock 编译为可被私有落地项目引用的包（含提示词复制）。
+- **能力迁移**：多用户、登录、配额、分布式队列与 PostgreSQL/Redis 多实例能力后续只在私有落地项目中实现。下方涉及这些能力的条目仅记录历史，不再代表开源版功能。
+
 ### 安全
 
 - **高德代理收紧**：`/_AMapService/*` 现在只允许 GET、只放行地图实际用到的路径（样式/矢量底图/POI/路线/地理编码等），校验 Origin/Referer 为本站，并按 IP 限流（默认 300 次/分钟）；新增 `WEB_ALLOWED_ORIGINS`、`WEB_TRUST_PROXY`、`AMAP_PROXY_RATE_LIMIT` 配置。公网部署需在高德控制台为 JS Key 配置域名白名单。
