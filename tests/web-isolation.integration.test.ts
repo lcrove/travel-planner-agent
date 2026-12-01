@@ -7,7 +7,7 @@
  */
 import assert from "node:assert/strict";
 import { spawn, type ChildProcess } from "node:child_process";
-import { mkdtemp, rm } from "node:fs/promises";
+import { mkdtemp, readdir, readFile, rm } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { test } from "node:test";
@@ -101,6 +101,8 @@ test("两个访客并发规划: 快照/SSE/会话列表互不可见", { timeout:
 				// 强制串行, 以便断言排队位置 (默认并发 2)
 				MAX_CONCURRENT_PLANS: "1",
 				PLAN_TIMEOUT_MS: "60000",
+				DAILY_PLANS_PER_VISITOR: "1",
+				DAILY_PLANS_PER_IP: "10",
 			},
 			stdio: ["ignore", "pipe", "pipe"],
 		});
@@ -209,6 +211,34 @@ test("两个访客并发规划: 快照/SSE/会话列表互不可见", { timeout:
 			body: JSON.stringify({ id: finalA.session.id }),
 		});
 		assert.equal(load.status, 403, "跨访客加载应被拒绝");
+
+		// 配额: 每访客每日 1 次, 已完成后再提交应被拒绝
+		const usageRes = await fetch(`${base}/api/usage`, { headers: { cookie: cookieA } });
+		const usage = (await usageRes.json()) as { plans: { visitor: number }; limits: { plansPerVisitorPerDay: number } };
+		assert.equal(usage.plans.visitor, 1);
+		assert.equal(usage.limits.plansPerVisitorPerDay, 1);
+		const overQuota = await fetch(`${base}/api/chat`, {
+			method: "POST",
+			headers: { "content-type": "application/json", cookie: cookieA },
+			body: JSON.stringify({ text: "再来一次" }),
+		});
+		const overQuotaBody = (await overQuota.json()) as { code?: string };
+		assert.equal(overQuota.status, 429, "超过每日次数应返回 429");
+		assert.equal(overQuotaBody.code, "visitor_limit");
+
+		// 用量台账: 两个规划各一行
+		const usageDir = join(dir, "output", "usage");
+		await waitFor(
+			async () => {
+				const files = await readdir(usageDir).catch(() => [] as string[]);
+				if (!files.length) return undefined;
+				const raw = await readFile(join(usageDir, files[0]!), "utf-8");
+				const lines = raw.trim().split("\n").filter(Boolean);
+				return lines.length >= 2 ? lines : undefined;
+			},
+			5_000,
+			"写入用量台账",
+		);
 	} catch (err) {
 		throw new Error(`${(err as Error).message}\n--- server logs ---\n${logs}`);
 	} finally {

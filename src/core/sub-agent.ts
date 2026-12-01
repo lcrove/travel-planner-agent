@@ -5,6 +5,7 @@ import { renderPrompt } from "../prompts/index.js";
 import { SECTION_SCHEMAS } from "./schemas.js";
 import { defineTool } from "./tool.js";
 import { renderBudgetTable, type SectionDataMap, type SectionKey, type TripState } from "./trip-state.js";
+import { sumMessageUsage, type UsageTotals } from "./usage.js";
 
 /** 一个专家子 agent 的静态定义 */
 export interface SubAgentSpec {
@@ -33,7 +34,7 @@ export interface SubAgentRunResult {
 	agent: string;
 	summary: string;
 	/** 运行指标: 用于区分耗时是 LLM 推理还是工具调用 */
-	metrics: { turns: number; toolCalls: number; toolMs: number; durationMs: number };
+	metrics: { turns: number; toolCalls: number; toolMs: number; durationMs: number; usage: UsageTotals };
 }
 
 /**
@@ -215,7 +216,9 @@ export async function runSubAgent(
 		const message = reason ?? "未能提交符合 schema 的结构化结果";
 		await dumpTranscript(spec.id, agent, ctx.transcriptPath, { task, error: message }).catch(() => {});
 		ctx.state.bus.emitEvent({ type: "agent_end", agent: spec.id, summary: `❌ ${message}` });
-		throw new Error(`[${spec.id}] ${message}`);
+		const failure = new Error(`[${spec.id}] ${message}`) as Error & { usage?: UsageTotals };
+		failure.usage = sumMessageUsage(agent.state.messages);
+		throw failure;
 	}
 
 	if (ctx.transcriptPath) await dumpTranscript(spec.id, agent, ctx.transcriptPath, { task, summary: submitted }).catch(() => {});
@@ -223,7 +226,7 @@ export async function runSubAgent(
 	return {
 		agent: spec.id,
 		summary: submitted,
-		metrics: { turns, toolCalls, toolMs, durationMs: Date.now() - startedAt },
+		metrics: { turns, toolCalls, toolMs, durationMs: Date.now() - startedAt, usage: sumMessageUsage(agent.state.messages) },
 	};
 }
 

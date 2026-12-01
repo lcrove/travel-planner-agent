@@ -13,6 +13,7 @@ import type { AgentTool } from "@mariozechner/pi-agent-core";
 import type { Model, TSchema } from "@mariozechner/pi-ai";
 import { planMode, planNoise, planProfile, transportLookup, type PlanMode } from "../config.js";
 import { computeDateRange } from "../tools/local.js";
+import type { UsageTotals } from "./usage.js";
 import {
 	addMinutes,
 	DINNER,
@@ -2336,8 +2337,10 @@ export class RoutePlanner {
 				llmTurns: result.metrics.turns,
 				toolCalls: result.metrics.toolCalls,
 				toolMs: result.metrics.toolMs,
+				usage: result.metrics.usage,
 			});
 		} catch (err) {
+			const usage = (err as Error & { usage?: UsageTotals }).usage;
 			state.logAgentRun({
 				id,
 				at: Date.now(),
@@ -2350,6 +2353,7 @@ export class RoutePlanner {
 				transcriptPath,
 				error: (err as Error).message,
 				durationMs: Date.now() - startedAt,
+				usage,
 			});
 			throw err;
 		}

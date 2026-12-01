@@ -10,6 +10,7 @@ import { newSessionId, SESSION_VERSION, type SessionSnapshot, type SessionStore 
 import { runSubAgent, type SubAgentSpec } from "./sub-agent.js";
 import { defineTool } from "./tool.js";
 import { TripState, type SectionKey } from "./trip-state.js";
+import { addUsage, emptyUsage, sumMessageUsage, usageDelta, type UsageTotals } from "./usage.js";
 
 /** 单轮对话的硬预算: 防止模型在搜索/确认/重复工具调用里无限循环 */
 const MAX_ORCHESTRATOR_TOOL_CALLS = 60;
@@ -45,6 +46,8 @@ export class TravelOrchestrator {
 	private planStepFailures = 0;
 	/** 本轮最后一个 plan_step 结果; done 时直接输出它生成的最终方案 */
 	private lastPlanResult?: PlanStepResult;
+	/** 最近一次 chat 消耗的 token / 费用 (编排者消息 + 子 agent 步骤) */
+	lastChatUsage: UsageTotals = emptyUsage();
 
 	constructor(
 		private model: Model<any>,
@@ -121,6 +124,15 @@ export class TravelOrchestrator {
 		return this.agent.state.isStreaming;
 	}
 
+	/** 当前会话累计用量 (编排者消息 + 所有步骤); 用于计算单轮 delta */
+	private totalUsage(): UsageTotals {
+		let total = sumMessageUsage(this.agent.state.messages as Parameters<typeof sumMessageUsage>[0]);
+		for (const step of this.state.steps) {
+			if (step.usage) total = addUsage(total, step.usage);
+		}
+		return total;
+	}
+
 	async chat(userInput: string): Promise<void> {
 		// 每轮用户消息重置预算, 正常规划不会触发这些上限
 		this.toolCalls = 0;
@@ -129,12 +141,15 @@ export class TravelOrchestrator {
 		this.turns = 0;
 		this.planStepFailures = 0;
 		this.lastPlanResult = undefined;
+		this.lastChatUsage = emptyUsage();
+		const usageBefore = this.totalUsage();
 		this.eventBus.emitEvent({ type: "run_status", status: "running" });
 		try {
 			await this.agent.prompt(userInput);
 			this.appendCodeFinalIfDone();
 		} finally {
-			await this.save();
+			await this.save().catch(() => {});
+			this.lastChatUsage = usageDelta(this.totalUsage(), usageBefore);
 		}
 		const err = this.agent.state.errorMessage;
 		const aborted = this.agent.state.messages.at(-1)?.role === "assistant" && (this.agent.state.messages.at(-1) as { stopReason?: string }).stopReason === "aborted";

@@ -7,6 +7,7 @@
  *   POST /api/abort         中止当前访客的规划
  *   POST /api/new           为当前访客新建会话
  *   GET  /api/sessions      当前访客的会话列表
+ *   GET  /api/usage         当前访客 / IP 的今日配额与用量
  *   POST /api/load          { id }  恢复会话 (校验归属)
  *   GET  /api/config        前端配置 (高德 JS API Key 等)
  *   GET  /_AMapService/*    高德 JS API 安全密钥代理: 仅 GET、仅白名单路径、仅同源来源、每 IP 限流; 转发时附加 jscode
@@ -36,6 +37,7 @@ import { LOCAL_TOOLS } from "../tools/local.js";
 import { STUB_TOOLS } from "../tools/stubs.js";
 import { ItineraryTracker } from "./itinerary-tracker.js";
 import { PlanScheduler } from "./plan-scheduler.js";
+import { QuotaManager } from "./quota.js";
 import {
 	clientIp,
 	isDirectLocalRequest,
@@ -58,6 +60,10 @@ const positiveInt = (name: string, fallback: number) => {
 	const n = Number(process.env[name]);
 	return Number.isFinite(n) && n > 0 ? Math.floor(n) : fallback;
 };
+const nonNegativeNumber = (name: string, fallback: number) => {
+	const n = Number(process.env[name]);
+	return Number.isFinite(n) && n >= 0 ? n : fallback;
+};
 const TRUST_PROXY = process.env.WEB_TRUST_PROXY === "1";
 const FORCE_SECURE_COOKIE = process.env.WEB_COOKIE_SECURE === "1";
 const ALLOWED_ORIGINS = (process.env.WEB_ALLOWED_ORIGINS ?? "")
@@ -75,6 +81,20 @@ const amapLimiter = new SlidingWindowRateLimiter(
 	positiveInt("AMAP_PROXY_RATE_LIMIT", 300),
 	positiveInt("AMAP_PROXY_RATE_WINDOW_MS", 60_000),
 );
+const writeLimiter = new SlidingWindowRateLimiter(
+	positiveInt("WEB_WRITE_RATE_LIMIT", 30),
+	positiveInt("WEB_WRITE_RATE_WINDOW_MS", 60_000),
+);
+const DAILY_PLANS_PER_VISITOR = nonNegativeNumber("DAILY_PLANS_PER_VISITOR", 3);
+const DAILY_PLANS_PER_IP = nonNegativeNumber("DAILY_PLANS_PER_IP", 5);
+const DAILY_TOKEN_BUDGET = nonNegativeNumber("DAILY_TOKEN_BUDGET", 0);
+const DAILY_COST_BUDGET = nonNegativeNumber("DAILY_COST_BUDGET", 0);
+const quota = new QuotaManager({
+	plansPerVisitorPerDay: DAILY_PLANS_PER_VISITOR,
+	plansPerIpPerDay: DAILY_PLANS_PER_IP,
+	dailyTokenBudget: DAILY_TOKEN_BUDGET,
+	dailyCostBudget: DAILY_COST_BUDGET,
+});
 
 // ---------------- 组装 multi-agent (共享的无状态部分) ----------------
 const registry = new ToolRegistry().add(...LOCAL_TOOLS);
@@ -175,6 +195,19 @@ const scheduler = new PlanScheduler({
 	},
 	onTimeout: (session) =>
 		console.warn(`规划超过 ${Math.round(PLAN_TIMEOUT_MS / 60_000)} 分钟, 已自动中止: ${session.orchestrator.sessionId}`),
+	onFinish: (plan, info) => {
+		void quota
+			.recordUsage({
+				sessionId: plan.session.orchestrator.sessionId,
+				visitorId: plan.session.visitorId,
+				ip: plan.ip,
+				provider: model.provider,
+				model: model.id,
+				durationMs: info.durationMs,
+				usage: plan.session.orchestrator.lastChatUsage,
+			})
+			.catch((err) => console.error("记录用量失败:", err));
+	},
 	onError: (err) => console.error("规划失败:", err),
 });
 
@@ -258,6 +291,15 @@ const server = createServer(async (req, res) => {
 		const needsVisitor = url.pathname === "/" || url.pathname.startsWith("/api/") || url.pathname.startsWith("/_AMapService/");
 		const visitorId = needsVisitor ? ensureVisitor(req, res) : "";
 
+		// 写接口按 IP 限流 (读接口不限制, SSE/轮询需要)
+		if (req.method === "POST" && url.pathname.startsWith("/api/")) {
+			const ip = clientIp(req, TRUST_PROXY);
+			if (!writeLimiter.allow(ip)) {
+				res.setHeader("retry-after", String(Math.max(1, Math.ceil(writeLimiter.retryAfterMs(ip) / 1000))));
+				return json(res, 429, { error: "请求过于频繁, 请稍后再试" });
+			}
+		}
+
 		switch (route) {
 			case "GET /api/events": {
 				const session = sessionFor(visitorId, res);
@@ -279,11 +321,18 @@ const server = createServer(async (req, res) => {
 				const { text } = await body<{ text?: string }>(req);
 				if (!text?.trim()) return json(res, 400, { error: "消息为空" });
 				if (session.orchestrator.running) return json(res, 409, { error: "正在规划中, 请等待完成或先中止" });
-				const queued = scheduler.enqueue(session, text.trim());
+				const ip = clientIp(req, TRUST_PROXY);
+				const allowance = quota.check(visitorId, ip);
+				if (!allowance.ok) {
+					const status = allowance.reason === "token_budget" || allowance.reason === "cost_budget" ? 503 : 429;
+					return json(res, status, { error: allowance.message, code: allowance.reason });
+				}
+				const queued = scheduler.enqueue(session, text.trim(), ip);
 				if (!queued.ok) {
 					const error = queued.reason === "busy" ? "该会话已有规划在运行或排队, 请等待完成或先中止" : "排队人数已满, 请稍后再试";
 					return json(res, queued.reason === "busy" ? 409 : 503, { error });
 				}
+				quota.recordStart(visitorId, ip);
 				return json(res, 202, { ok: true, queued: queued.position > 0, position: queued.position, waiting: queued.waiting });
 			}
 			case "POST /api/abort": {
@@ -308,6 +357,9 @@ const server = createServer(async (req, res) => {
 				const list = await store.list({ ownerId: visitorId, includeUnowned: isDirectLocalRequest(req) });
 				return json(res, 200, list);
 			}
+			case "GET /api/usage":
+				// 当前访客 / IP 的今日配额与用量
+				return json(res, 200, quota.usageFor(visitorId, clientIp(req, TRUST_PROXY)));
 			case "POST /api/load": {
 				const session = sessionFor(visitorId, res);
 				if (!session) return;
@@ -347,6 +399,7 @@ const server = createServer(async (req, res) => {
 					activePlans: scheduler.activeCount,
 					queuedPlans: scheduler.queuedCount,
 					sessions: manager.size,
+					quota: quota.global(),
 					providers: registry.status.map((s) => ({ id: s.id, status: s.status })),
 				});
 			}
@@ -416,6 +469,9 @@ server.listen(PORT, HOST, () => {
 	console.log(`🧳 旅游规划 Web UI: http://${HOST}:${PORT}  (model: ${model.provider}/${model.id}${mock ? ", mock" : ""})`);
 	console.log(`   多会话: 每访客独立 orchestrator/事件总线; 空闲 ${Math.round(SESSION_IDLE_MS / 60_000)} 分钟回收, 上限 ${MAX_SESSIONS}`);
 	console.log(`   规划调度: 并发上限 ${MAX_CONCURRENT_PLANS}, 排队上限 ${MAX_QUEUED_PLANS}, 单次超时 ${Math.round(PLAN_TIMEOUT_MS / 60_000)} 分钟`);
+	console.log(
+		`   配额: 每访客 ${DAILY_PLANS_PER_VISITOR || "不限"} 次/天, 每 IP ${DAILY_PLANS_PER_IP || "不限"} 次/天; token 预算 ${DAILY_TOKEN_BUDGET || "不限"}, 费用预算 ${DAILY_COST_BUDGET ? `$${DAILY_COST_BUDGET}` : "不限"}`,
+	);
 	for (const s of registry.status) console.log(`   ${s.id}: ${s.status}${s.reason ? ` (${s.reason})` : ""}`);
 	console.log(
 		`   高德 JS API: ${AMAP_JS_KEY ? "已配置" : "未配置 AMAP_JS_KEY, 地图不可用"}${AMAP_JS_KEY ? (AMAP_SECURITY_KEY ? " (安全密钥经服务端代理)" : " (未配置 AMAP_SECURITY_KEY, 新版 Key 需要)") : ""}`,

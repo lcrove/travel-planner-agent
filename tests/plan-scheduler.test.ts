@@ -13,6 +13,7 @@ interface Harness {
 	notices: { id: string; position: number; waiting: number }[];
 	starts: string[];
 	errors: unknown[];
+	finished: { id: string; ip: string; durationMs: number }[];
 	create(id: string): VisitorSession;
 	finish(id: string): Promise<void>;
 }
@@ -23,6 +24,7 @@ function harness(opts: { maxConcurrent?: number; maxQueued?: number; timeoutMs?:
 	const notices: { id: string; position: number; waiting: number }[] = [];
 	const starts: string[] = [];
 	const errors: unknown[] = [];
+	const finished: { id: string; ip: string; durationMs: number }[] = [];
 
 	const create = (id: string): VisitorSession => {
 		const existing = sessions.get(id);
@@ -60,6 +62,7 @@ function harness(opts: { maxConcurrent?: number; maxQueued?: number; timeoutMs?:
 			return new Promise<void>((resolve) => pending.set(id, resolve));
 		},
 		notify: (session, position, waiting) => notices.push({ id: session.visitorId, position, waiting }),
+		onFinish: (plan, info) => finished.push({ id: plan.session.visitorId, ip: plan.ip, durationMs: info.durationMs }),
 		onError: (err) => errors.push(err),
 	});
 
@@ -68,6 +71,7 @@ function harness(opts: { maxConcurrent?: number; maxQueued?: number; timeoutMs?:
 		notices,
 		starts,
 		errors,
+		finished,
 		create,
 		finish: async (id: string) => {
 			await tick(); // 等待 start 回调被调度
@@ -84,14 +88,17 @@ test("PlanScheduler: 全局并发上限 + FIFO 排队 + 位置前移", async () 
 	const b = h.create("b");
 	const c = h.create("c");
 	const d = h.create("d");
-	assert.deepEqual(h.scheduler.enqueue(a, "a"), { ok: true, position: 0, waiting: 0 });
-	assert.deepEqual(h.scheduler.enqueue(b, "b"), { ok: true, position: 1, waiting: 1 });
+	assert.deepEqual(h.scheduler.enqueue(a, "a", "9.9.9.9"), { ok: true, position: 0, waiting: 0 });
+	assert.deepEqual(h.scheduler.enqueue(b, "b", "9.9.9.9"), { ok: true, position: 1, waiting: 1 });
 	assert.deepEqual(h.scheduler.enqueue(c, "c"), { ok: true, position: 2, waiting: 2 });
 	assert.deepEqual(h.scheduler.enqueue(d, "d"), { ok: true, position: 3, waiting: 3 });
 	assert.deepEqual(h.scheduler.enqueue(a, "again"), { ok: false, reason: "busy" });
 
 	await h.finish("a");
 	assert.deepEqual(h.starts, ["a", "b"], "a 结束后 b 自动开始");
+	assert.equal(h.finished[0]?.id, "a");
+	assert.equal(h.finished[0]?.ip, "9.9.9.9", "onFinish 应带上提交时的 IP");
+	assert.ok((h.finished[0]?.durationMs ?? -1) >= 0);
 	assert.equal(h.scheduler.queueInfo("c")?.position, 1, "c 前移到第 1 位");
 	assert.equal(h.scheduler.queueInfo("d")?.position, 2);
 	assert.deepEqual(h.notices.find((n) => n.id === "b" && n.position === 0), { id: "b", position: 0, waiting: 2 });
