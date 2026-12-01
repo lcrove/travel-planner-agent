@@ -944,6 +944,12 @@ setInterval(() => {
 connect();
 // 地图初始化完成后, 若已有行程则绘制
 api("/api/config").then(async (cfg) => {
+	const feedback = safeUrl(cfg.feedbackUrl);
+	const link = $("#feedback-link");
+	if (feedback && link) {
+		link.href = feedback;
+		link.classList.remove("hidden");
+	}
 	await tmap.init(cfg);
 	if (ui.trip.request?.destination) tmap.centerOn(ui.trip.request.destination);
 	if (ui.versions.length) onNewVersion(ui.versions.at(-1));
