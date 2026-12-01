@@ -56,6 +56,47 @@ Docker Compose 把 `sessions/`、`output/` 挂载到宿主机；备份脚本直�
 - 前端会在会话顶部提示「上次规划因服务重启中断」，可点击「继续规划」（发送“继续”）从中断处继续，或新建会话。
 - 任务队列中的规划不落盘；进程重启后排队项不会自动恢复，需要用户重新提交。
 
+## Staging 与发布 / 回滚（C6）
+
+前置：Docker + Compose v2、`curl`，生产 `.env` 已配置。
+
+### Staging
+
+[`deploy/docker-compose.staging.yml`](../deploy/docker-compose.staging.yml) 是独立环境：
+
+- 复用 `.env` 的模型/高德 Key；
+- 数据独立：`staging/sessions/`、`staging/output/`（已在 `.gitignore`）；
+- 端口默认 `127.0.0.1:5182`（`STAGING_PORT` 可改），不影响 `5180` 上的生产。
+
+### 发布
+
+```bash
+./deploy/release.sh
+# CI / 非交互:
+AUTO_APPROVE=1 RELEASE_TAG=v0.1.0-2 ./deploy/release.sh
+```
+
+脚本流程：
+
+1. `docker build` 生成不可变镜像 `travel-planner-agent:<RELEASE_TAG>`（默认时间戳）；
+2. 把当前 `production` 镜像标记为 `previous`；
+3. 用该镜像启动 staging，轮询 `/api/health`（最多 60 秒）；
+4. 健康检查通过后询问是否发布生产；`IMAGE_TAG=<tag> docker compose up -d --no-build`；
+5. 生产健康检查通过后把该镜像标记为 `production`。任一步失败都不会替换生产版本。
+
+发布前建议先跑 `npm run typecheck && npm test`，有条件再跑 `npm run e2e`（真实模型，耗时长）。`docker-compose.yml` 支持 `IMAGE_TAG`，手工运维时也应使用不可变 tag，不要依赖 `latest`。
+
+### 回滚
+
+```bash
+./deploy/rollback.sh                                  # 回到 travel-planner-agent:previous
+./deploy/rollback.sh travel-planner-agent:20261202-120000
+```
+
+回滚同样用 `--no-build` 启动旧镜像并轮询 `/api/health`；成功后把 `production` 标签重新指向该镜像，方便下一次发布继续保留 `previous`。
+
+> 数据卷（`sessions/`、`output/`）不随镜像回滚；若新版本改过数据结构，回滚前先备份并确认兼容性。
+
 ## 内测反馈与复盘（C4 / C5）
 
 - 页面右上角「反馈」由 `FEEDBACK_URL` 配置（默认上游 GitHub Issues，设为空可隐藏）；公网内测建议换成表单或用户群链接。

@@ -1,0 +1,29 @@
+name: travel-planner-staging
+
+# 独立 staging 环境: 复用 .env 的模型/高德 Key, 但使用独立的 sessions/output 与端口。
+# 用法:
+#   IMAGE_TAG=travel-planner-agent:20261202-120000 \
+#     docker compose -p travel-planner-staging -f deploy/docker-compose.staging.yml up -d
+services:
+  travel-planner-staging:
+    image: ${IMAGE_TAG:?请设置 IMAGE_TAG=travel-planner-agent:<tag>}
+    container_name: travel-planner-staging
+    init: true
+    env_file:
+      - ../.env
+    environment:
+      WEB_HOST: 0.0.0.0
+      WEB_PORT: 5180
+      TZ: ${TZ:-Asia/Shanghai}
+    ports:
+      - "127.0.0.1:${STAGING_PORT:-5182}:5180"
+    volumes:
+      - ../staging/sessions:/app/sessions
+      - ../staging/output:/app/output
+    restart: unless-stopped
+    stop_grace_period: 60s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
