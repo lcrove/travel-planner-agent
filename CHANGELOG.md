@@ -16,6 +16,11 @@
 - **HTTP 安全加固**：统一发送 CSP（放行高德 JS/瓦片域名）、HSTS（仅 HTTPS）、`X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options`、`Permissions-Policy`；`POST /api/*` 校验 Origin 与 `Sec-Fetch-Site`（拒绝跨站与 `Origin: null`）；500 响应改为通用提示 + `requestId`，详情只写日志；高德代理 502 不再回传内部错误。新增 `deploy/Caddyfile.example`（自动 HTTPS、SSE `flush_interval -1`、10 分钟超时）。
 - **前端 XSS 加固**：tooltip 改用 `textContent`，预算 tooltip 改为纯文本；预订链接统一经 `safeUrl` 只允许 `http(s)`；模型可控的 kind/priority/severity 在文本与 class 位置均转义。提示词新增“不可信输入/不泄露系统提示”安全边界。
 
+### 运维与部署
+
+- **数据保留**：新增 `src/core/retention.ts` 与 `npm run cleanup`，按 `DATA_RETENTION_DAYS`（默认 30 天）清理会话 JSON 与步骤转录，按 `USAGE_RETENTION_DAYS`（默认 90 天）清理用量台账；Web 服务启动后及每 `CLEANUP_INTERVAL_MS`（默认 6 小时）自动清理，排除正在使用/排队的会话。支持 `--dry-run`。
+- **备份**：新增 `deploy/backup.sh`，打包 `sessions/` 与 `output/`，默认保留 14 天；新增 [docs/deployment.md](docs/deployment.md) 说明保留期、cron 备份与恢复步骤。
+
 ## [0.1.0] - 2026-12-02
 
 ### 开源发布

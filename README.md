@@ -99,6 +99,7 @@ npm run docker:up         # 等价于 docker compose up -d --build
 - **只监听本机**：端口映射为 `127.0.0.1:5180`，服务持有 LLM / 高德 Key，不要直接暴露公网；确需对外访问请在前面加反向代理与鉴权。
 - **健康检查**：镜像内置 `HEALTHCHECK`，调用 `GET /api/health`；`docker compose ps` 显示 `healthy` 即就绪。
 - **时区**：默认 `TZ=Asia/Shanghai`（影响“下周五”等相对日期），可用环境变量覆盖。
+- **备份与清理**：`./deploy/backup.sh` 打包 `sessions/` 与 `output/`；`npm run cleanup` 按保留期清理会话、转录与用量台账。详见 [docs/deployment.md](docs/deployment.md)。
 - **常用命令**：
 
 ```bash
@@ -270,6 +271,7 @@ npm run eval -- output/e2e-batch-run*.log    # 行程质量评分
 npm run stats -- output/e2e-batch-run*.log   # 分环节耗时统计
 npm run tokens -- sessions/<id>.json         # 按 agent 统计 token 消耗
 npm run audit                                # 官方 registry 依赖审计
+npm run cleanup -- --dry-run                 # 预览过期会话/转录/台账清理
 ```
 
 `npm run e2e` 的报告包含整体结果、各 agent 耗时与工具调用、schema 校验、预算核算和问题清单，写到 `output/e2e-report-*.md`。
@@ -281,6 +283,7 @@ npm run audit                                # 官方 registry 依赖审计
 - [docs/evaluation.md](docs/evaluation.md) — 行程质量评测方法
 - [docs/competitive-analysis.md](docs/competitive-analysis.md) — 同类项目对比
 - [docs/dependency-audit.md](docs/dependency-audit.md) — 依赖审计与剩余风险
+- [docs/deployment.md](docs/deployment.md) — 数据保留、备份恢复与上线运维
 - [docs/public-launch-plan.md](docs/public-launch-plan.md) — 公开发布路线图与验收项
 - [CHANGELOG.md](CHANGELOG.md) — 变更记录
 

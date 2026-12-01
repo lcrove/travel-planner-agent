@@ -30,6 +30,7 @@ import { buildSpecialists, ORCHESTRATOR_TOOL_PATTERNS } from "../agents/index.js
 import { resolveModel } from "../config.js";
 import { TravelEventBus, type TravelEvent } from "../core/events.js";
 import { TravelOrchestrator } from "../core/orchestrator.js";
+import { cleanupExpiredData } from "../core/retention.js";
 import { SessionStore } from "../core/session.js";
 import { ToolRegistry } from "../integrations/registry.js";
 import { createMockModel } from "../mock/mock-llm.js";
@@ -96,6 +97,9 @@ const SECURITY_HEADERS: Record<string, string> = {
 };
 const SESSION_IDLE_MS = positiveInt("WEB_SESSION_IDLE_MS", 30 * 60_000);
 const MAX_SESSIONS = positiveInt("WEB_MAX_SESSIONS", 100);
+const DATA_RETENTION_DAYS = positiveInt("DATA_RETENTION_DAYS", 30);
+const USAGE_RETENTION_DAYS = positiveInt("USAGE_RETENTION_DAYS", 90);
+const CLEANUP_INTERVAL_MS = positiveInt("CLEANUP_INTERVAL_MS", 6 * 60 * 60_000);
 const MAX_CONCURRENT_PLANS = positiveInt("MAX_CONCURRENT_PLANS", 2);
 const MAX_QUEUED_PLANS = positiveInt("MAX_QUEUED_PLANS", 50);
 const PLAN_TIMEOUT_MS = positiveInt("PLAN_TIMEOUT_MS", 10 * 60_000);
@@ -247,6 +251,26 @@ const manager = new WebSessionManager(createVisitorSession, {
 
 function broadcastSnapshot(session: VisitorSession) {
 	for (const c of session.clients) send(c, "snapshot", snapshot(session));
+}
+
+/** 定时清理过期会话/转录/台账; 正在使用的会话不删 */
+function runRetentionCleanup() {
+	const active = new Set([...manager.all()].map((s) => s.orchestrator.sessionId));
+	void cleanupExpiredData({
+		sessionsDir: store.dir,
+		outputDir: resolve(process.cwd(), "output"),
+		retentionDays: DATA_RETENTION_DAYS,
+		usageRetentionDays: USAGE_RETENTION_DAYS,
+		excludeSessionIds: active,
+	})
+		.then((result) => {
+			if (result.sessions.length || result.stepDirs.length || result.usageFiles.length) {
+				console.log(
+					JSON.stringify({ event: "retention_cleanup", sessions: result.sessions.length, stepDirs: result.stepDirs.length, usageFiles: result.usageFiles.length }),
+				);
+			}
+		})
+		.catch((err) => console.error("数据清理失败:", err));
 }
 
 function isSecureRequest(req: IncomingMessage): boolean {
@@ -477,6 +501,8 @@ setInterval(() => {
 	}
 }, 15_000).unref();
 setInterval(() => manager.sweep(), Math.min(60_000, SESSION_IDLE_MS)).unref();
+setTimeout(runRetentionCleanup, 10_000).unref();
+setInterval(runRetentionCleanup, CLEANUP_INTERVAL_MS).unref();
 
 /**
  * 高德 JS API 安全密钥代理 (官方推荐方式, 对应其 nginx 配置示例):
@@ -532,6 +558,7 @@ server.listen(PORT, HOST, () => {
 	console.log(
 		`   访问门禁: ${AUTH_ENABLED ? `Basic Auth (用户 ${AUTH_USER}, /api/health 豁免)` : "未启用 (公网部署请设置 WEB_AUTH_USER / WEB_AUTH_PASS)"}`,
 	);
+	console.log(`   数据保留: 会话/转录 ${DATA_RETENTION_DAYS} 天, 用量台账 ${USAGE_RETENTION_DAYS} 天; 每 ${Math.round(CLEANUP_INTERVAL_MS / 3_600_000)} 小时清理`);
 	for (const s of registry.status) console.log(`   ${s.id}: ${s.status}${s.reason ? ` (${s.reason})` : ""}`);
 	console.log(
 		`   高德 JS API: ${AMAP_JS_KEY ? "已配置" : "未配置 AMAP_JS_KEY, 地图不可用"}${AMAP_JS_KEY ? (AMAP_SECURITY_KEY ? " (安全密钥经服务端代理)" : " (未配置 AMAP_SECURITY_KEY, 新版 Key 需要)") : ""}`,
