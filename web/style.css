@@ -395,6 +395,8 @@ h3 { font-size: 14px; margin: 0; font-weight: 600; }
 .prov::before { content: ""; width: 7px; height: 7px; border-radius: 50%; background: var(--good); }
 .prov.failed::before { background: var(--bad); }
 .prov.skipped::before { background: #f2a600; }
+.prov.degraded { border-color: #f3dca8; background: var(--warn-soft); }
+.prov.degraded::before { background: #f2a600; }
 
 /* 日志 */
 .log-list { display: flex; flex-direction: column; }

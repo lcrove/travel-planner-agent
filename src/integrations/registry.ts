@@ -1,6 +1,8 @@
 import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import type { AgentTool } from "@mariozechner/pi-agent-core";
+import { SharedToolCache, toolCacheKey } from "./cache.js";
+import { CircuitBreaker, countCircuitFailure, type CircuitOptions } from "./circuit.js";
 import { FlyaiCliProvider } from "./flyai-provider.js";
 import { createLimiter, RATE_LIMIT_ERROR, ToolTimeoutError, withRetry, withTimeout as withToolTimeout, type Limiter } from "./guard.js";
 import { McpProvider } from "./mcp-provider.js";
@@ -15,6 +17,7 @@ export interface ToolStats {
 	errors: number;
 	timeouts: number;
 	retries: number;
+	cacheHits: number;
 	totalMs: number;
 	maxMs: number;
 	lastError?: string;
@@ -24,12 +27,17 @@ interface GuardOptions {
 	timeoutMs: number;
 	limiter?: Limiter;
 	maxRetries?: number;
+	providerId?: string;
+	/** >0 时启用共享缓存 */
+	cacheTtlMs?: number;
+	breaker?: CircuitBreaker;
 }
 
 export interface ProviderStatus {
 	id: string;
 	description: string;
-	status: "connected" | "skipped" | "failed";
+	/** degraded = 运行时熔断 (启动时已连接, 当前暂不可用) */
+	status: "connected" | "skipped" | "failed" | "degraded";
 	tools: string[];
 	reason?: string;
 }
@@ -42,6 +50,8 @@ export interface ProviderStatus {
 export class ToolRegistry {
 	private tools = new Map<string, AgentTool<any>>();
 	private providers: ToolProvider[] = [];
+	/** 所有 provider 共享; key 含工具名, 不会串数据 */
+	private readonly cache = new SharedToolCache();
 	readonly status: ProviderStatus[] = [];
 	readonly stats = new Map<string, ToolStats>();
 	defaultTimeoutMs = DEFAULT_TOOL_TIMEOUT_MS;
@@ -57,28 +67,51 @@ export class ToolRegistry {
 	 * 超时会中止底层 signal 并抛出 ToolTimeoutError, LLM 会收到错误并可换条件或继续。
 	 */
 	private guard(tool: AgentTool<any>, opts: GuardOptions): AgentTool<any> {
-		const stats: ToolStats = { calls: 0, ok: 0, errors: 0, timeouts: 0, retries: 0, totalMs: 0, maxMs: 0 };
+		const stats: ToolStats = { calls: 0, ok: 0, errors: 0, timeouts: 0, retries: 0, cacheHits: 0, totalMs: 0, maxMs: 0 };
 		this.stats.set(tool.name, stats);
 		return {
 			...tool,
 			execute: async (id, params, signal, onUpdate) => {
 				stats.calls++;
 				const t0 = Date.now();
+
+				// 真正访问上游; 缓存在外层, 命中时不会走到这里
+				const runUpstream = async () => {
+					if (opts.breaker && !opts.breaker.canRequest()) {
+						throw new Error(`数据源 ${opts.providerId ?? tool.name} 暂不可用 (连续失败熔断中), 请稍后重试或基于已有信息继续`);
+					}
+					try {
+						const result = await withToolTimeout(
+							tool.name,
+							opts.timeoutMs,
+							(s) => {
+								let attempt = 0;
+								const once = () => {
+									if (attempt++ > 0) stats.retries++;
+									const call = () => tool.execute(id, params, s, onUpdate);
+									return opts.limiter ? opts.limiter(call) : call();
+								};
+								return opts.maxRetries ? withRetry(once, { maxRetries: opts.maxRetries, retryOn: RATE_LIMIT_ERROR }, s) : once();
+							},
+							signal,
+						);
+						opts.breaker?.recordSuccess();
+						return result;
+					} catch (err) {
+						if (opts.breaker && countCircuitFailure(err)) opts.breaker.recordFailure();
+						throw err;
+					}
+				};
+
 				try {
-					const result = await withToolTimeout(
-						tool.name,
-						opts.timeoutMs,
-						(s) => {
-							let attempt = 0;
-							const once = () => {
-								if (attempt++ > 0) stats.retries++;
-								const call = () => tool.execute(id, params, s, onUpdate);
-								return opts.limiter ? opts.limiter(call) : call();
-							};
-							return opts.maxRetries ? withRetry(once, { maxRetries: opts.maxRetries, retryOn: RATE_LIMIT_ERROR }, s) : once();
-						},
-						signal,
-					);
+					let result;
+					if (opts.cacheTtlMs && opts.cacheTtlMs > 0) {
+						const outcome = await this.cache.remember(toolCacheKey(tool.name, params), opts.cacheTtlMs, runUpstream);
+						if (outcome.hit) stats.cacheHits++;
+						result = outcome.value;
+					} else {
+						result = await runUpstream();
+					}
 					stats.ok++;
 					return result;
 				} catch (err) {
@@ -95,18 +128,61 @@ export class ToolRegistry {
 		};
 	}
 
-	async addProvider(provider: ToolProvider, timeoutMs = 20_000, cfg: ProviderConfigBase = {}) {
+	async addProvider(
+		provider: ToolProvider,
+		timeoutMs = 20_000,
+		cfg: ProviderConfigBase = {},
+		defaults: { cacheTtlMs?: number; circuitBreaker?: { failureThreshold?: number; cooldownMs?: number } } = {},
+	) {
 		try {
 			const tools = await withTimeout(provider.connect(), timeoutMs, `连接超时 (${timeoutMs}ms)`);
 			this.providers.push(provider);
+			const status: ProviderStatus = { id: provider.id, description: provider.description, status: "connected", tools: tools.map((t) => t.name) };
+			this.status.push(status);
+
 			const rl = cfg.rateLimit;
+			const breakerCfg =
+				cfg.circuitBreaker === false
+					? undefined
+					: {
+							failureThreshold:
+								(typeof cfg.circuitBreaker === "object" ? cfg.circuitBreaker.failureThreshold : undefined) ??
+								defaults.circuitBreaker?.failureThreshold ??
+								5,
+							cooldownMs:
+								(typeof cfg.circuitBreaker === "object" ? cfg.circuitBreaker.cooldownMs : undefined) ??
+								defaults.circuitBreaker?.cooldownMs ??
+								60_000,
+						};
+			let breaker: CircuitBreaker | undefined;
+			if (breakerCfg) {
+				const circuitOptions: CircuitOptions = {
+					...breakerCfg,
+					onStateChange: (state, info) => {
+						if (state === "closed") {
+							status.status = "connected";
+							status.reason = undefined;
+						} else if (state === "open") {
+							status.status = "degraded";
+							status.reason = `连续失败 ${info.failures} 次, 熔断 ${Math.round(breakerCfg.cooldownMs / 1000)}s`;
+						} else {
+							status.status = "degraded";
+							status.reason = "熔断恢复探测中";
+						}
+					},
+				};
+				breaker = new CircuitBreaker(circuitOptions);
+			}
+
 			const guardOpts: GuardOptions = {
 				timeoutMs: cfg.toolTimeoutMs ?? this.defaultTimeoutMs,
 				limiter: rl ? createLimiter({ maxConcurrency: rl.maxConcurrency ?? 2, minIntervalMs: rl.minIntervalMs }) : undefined,
 				maxRetries: rl?.maxRetries ?? 0,
+				providerId: provider.id,
+				cacheTtlMs: cfg.cacheTtlMs ?? defaults.cacheTtlMs ?? 0,
+				breaker,
 			};
 			for (const t of tools) this.tools.set(t.name, this.guard(t, guardOpts));
-			this.status.push({ id: provider.id, description: provider.description, status: "connected", tools: tools.map((t) => t.name) });
 		} catch (err) {
 			await provider.close().catch(() => {});
 			const reason = (err as Error).message.replace(/\s+/g, " ").slice(0, 160);
@@ -130,7 +206,7 @@ export class ToolRegistry {
 			const cfg = expandEnv(raw);
 			const limit = cfg.maxResultChars ?? maxChars;
 			const provider = cfg.type === "flyai-cli" ? new FlyaiCliProvider(id, cfg, limit) : new McpProvider(id, cfg, limit);
-			jobs.push(this.addProvider(provider, config.connectTimeoutMs, cfg));
+			jobs.push(this.addProvider(provider, config.connectTimeoutMs, cfg, { cacheTtlMs: config.cacheTtlMs, circuitBreaker: config.circuitBreaker }));
 		}
 		await Promise.all(jobs);
 		return this;

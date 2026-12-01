@@ -20,7 +20,7 @@ export interface ProviderConfigBase {
 	maxResultChars?: number;
 	/** 单次工具调用超时 (含排队与重试), 默认取全局 toolTimeoutMs */
 	toolTimeoutMs?: number;
-	/** 频率限制: 该 provider 所有工具共享 */
+	/** 频率限制: 该 provider 所有工具共享 (进程内跨会话生效) */
 	rateLimit?: {
 		maxConcurrency?: number;
 		/** 相邻调用最小间隔 ms (QPS 限制, 如 3 QPS ≈ 350) */
@@ -28,6 +28,10 @@ export interface ProviderConfigBase {
 		/** 限流类错误 (429 / QPS 超限) 的最大重试次数 */
 		maxRetries?: number;
 	};
+	/** 工具结果共享缓存 TTL (ms); 0 / 未设置表示不缓存。设置后按 工具名+参数 去重 */
+	cacheTtlMs?: number;
+	/** 连续失败熔断; 设为 false 可禁用 */
+	circuitBreaker?: false | { failureThreshold?: number; cooldownMs?: number };
 }
 
 export interface StdioProviderConfig extends ProviderConfigBase {
@@ -57,6 +61,10 @@ export interface IntegrationsConfig {
 	connectTimeoutMs?: number;
 	/** 全局默认单次工具调用超时 ms */
 	toolTimeoutMs?: number;
+	/** 全局默认缓存 TTL (ms), 可被 provider 覆盖 */
+	cacheTtlMs?: number;
+	/** 全局熔断默认值, 可被 provider 覆盖 */
+	circuitBreaker?: { failureThreshold?: number; cooldownMs?: number };
 }
 
 export const toolName = (prefix: string, name: string) => `${prefix}__${name}`.replace(/[^a-zA-Z0-9_-]/g, "_").slice(0, 64);

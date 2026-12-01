@@ -16,6 +16,12 @@
 - **HTTP 安全加固**：统一发送 CSP（放行高德 JS/瓦片域名）、HSTS（仅 HTTPS）、`X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options`、`Permissions-Policy`；`POST /api/*` 校验 Origin 与 `Sec-Fetch-Site`（拒绝跨站与 `Origin: null`）；500 响应改为通用提示 + `requestId`，详情只写日志；高德代理 502 不再回传内部错误。新增 `deploy/Caddyfile.example`（自动 HTTPS、SSE `flush_interval -1`、10 分钟超时）。
 - **前端 XSS 加固**：tooltip 改用 `textContent`，预算 tooltip 改为纯文本；预订链接统一经 `safeUrl` 只允许 `http(s)`；模型可控的 kind/priority/severity 在文本与 class 位置均转义。提示词新增“不可信输入/不泄露系统提示”安全边界。
 
+### 容量与降级
+
+- **外部工具共享缓存**：新增 `src/integrations/cache.ts`，按「工具名 + 参数」缓存成功结果并在并发相同查询时去重（in-flight），结果深拷贝；`mcp.config.json` 新增 `cacheTtlMs`（高德 10 分钟、12306 1 分钟、飞猪 5 分钟），所有访客共享同一进程缓存。
+- **Provider 熔断**：新增 `src/integrations/circuit.ts`，连续 5 次上游类错误（5xx/429/超时/网络）后熔断 60 秒，冷却后单请求探测恢复；参数错误与主动中止不计入。熔断期间仍可返回未过期缓存，前端「外部服务」显示 `degraded`/「暂不可用」及原因。`mcp.config.json` 支持顶层与 provider 级 `circuitBreaker` 配置。
+- **容量文档**：`docs/deployment.md` 增加缓存 TTL、全局限流、熔断行为与高德免费配额降级说明；新增缓存/熔断/失败判定单元测试。
+
 ### 运维与部署
 
 - **数据保留**：新增 `src/core/retention.ts` 与 `npm run cleanup`，按 `DATA_RETENTION_DAYS`（默认 30 天）清理会话 JSON 与步骤转录，按 `USAGE_RETENTION_DAYS`（默认 90 天）清理用量台账；Web 服务启动后及每 `CLEANUP_INTERVAL_MS`（默认 6 小时）自动清理，排除正在使用/排队的会话。支持 `--dry-run`。
