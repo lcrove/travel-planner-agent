@@ -3,7 +3,8 @@ name: travel-planner
 services:
   travel-planner:
     build: .
-    image: travel-planner-agent:latest
+    # 发布脚本通过 IMAGE_TAG 指定不可变版本; 本地开发默认 latest
+    image: ${IMAGE_TAG:-travel-planner-agent:latest}
     container_name: travel-planner
     init: true
     env_file:
@@ -33,7 +34,7 @@ services:
   travel-planner-mock:
     profiles: ["mock"]
     build: .
-    image: travel-planner-agent:latest
+    image: ${IMAGE_TAG:-travel-planner-agent:latest}
     container_name: travel-planner-mock
     init: true
     environment:
