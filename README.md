@@ -278,6 +278,17 @@ npm run cleanup -- --dry-run                 # 预览过期会话/转录/台账�
 
 `npm run e2e` 的报告包含整体结果、各 agent 耗时与工具调用、schema 校验、预算核算和问题清单，写到 `output/e2e-report-*.md`。
 
+### 复用规划内核
+
+私有落地项目可以只引用本仓库的规划内核，而不带入 Web/CLI：
+
+```bash
+npm run build:core   # 编译 core/agents/prompts/tools/integrations/mock 到 dist/
+npm run pack:core    # 输出可安装的 travel-planner-agent-<version>.tgz
+```
+
+包通过 `travel-planner-agent/core/*`、`/agents`、`/integrations/*`、`/tools/*`、`/prompts` 暴露内核；提示词 Markdown 会一并复制到 `dist/prompts`。多用户、登录、PostgreSQL/Redis 与 Worker 不在本开源仓库中。
+
 ## 文档
 
 - [docs/architecture.md](docs/architecture.md) — 架构、外部能力、运行限制与实现细节
