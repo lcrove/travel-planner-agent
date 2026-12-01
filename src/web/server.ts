@@ -39,6 +39,7 @@ import { ItineraryTracker } from "./itinerary-tracker.js";
 import { PlanScheduler } from "./plan-scheduler.js";
 import { QuotaManager } from "./quota.js";
 import {
+	basicAuthOk,
 	clientIp,
 	isDirectLocalRequest,
 	isOriginAllowed,
@@ -95,6 +96,11 @@ const quota = new QuotaManager({
 	dailyTokenBudget: DAILY_TOKEN_BUDGET,
 	dailyCostBudget: DAILY_COST_BUDGET,
 });
+// 访问门禁 (内测过渡方案): 设置后全站 HTTP Basic Auth, 仅 /api/health 豁免 (Docker HEALTHCHECK)
+const AUTH_USER = process.env.WEB_AUTH_USER ?? "";
+const AUTH_PASS = process.env.WEB_AUTH_PASS ?? "";
+if (Boolean(AUTH_USER) !== Boolean(AUTH_PASS)) throw new Error("WEB_AUTH_USER 与 WEB_AUTH_PASS 必须同时设置");
+const AUTH_ENABLED = Boolean(AUTH_USER && AUTH_PASS);
 
 // ---------------- 组装 multi-agent (共享的无状态部分) ----------------
 const registry = new ToolRegistry().add(...LOCAL_TOOLS);
@@ -287,6 +293,14 @@ const server = createServer(async (req, res) => {
 	const url = new URL(req.url ?? "/", `http://${HOST}`);
 	const route = `${req.method} ${url.pathname}`;
 	try {
+		// 访问门禁: 仅健康检查豁免, 便于容器/负载均衡探活
+		if (AUTH_ENABLED && !(req.method === "GET" && url.pathname === "/api/health")) {
+			if (!basicAuthOk(req.headers.authorization, AUTH_USER, AUTH_PASS)) {
+				res.setHeader("www-authenticate", 'Basic realm="travel-planner", charset="UTF-8"');
+				return json(res, 401, { error: "unauthorized" });
+			}
+		}
+
 		// 只有页面/API/地图代理需要访客身份; 静态资源不创建会话
 		const needsVisitor = url.pathname === "/" || url.pathname.startsWith("/api/") || url.pathname.startsWith("/_AMapService/");
 		const visitorId = needsVisitor ? ensureVisitor(req, res) : "";
@@ -471,6 +485,9 @@ server.listen(PORT, HOST, () => {
 	console.log(`   规划调度: 并发上限 ${MAX_CONCURRENT_PLANS}, 排队上限 ${MAX_QUEUED_PLANS}, 单次超时 ${Math.round(PLAN_TIMEOUT_MS / 60_000)} 分钟`);
 	console.log(
 		`   配额: 每访客 ${DAILY_PLANS_PER_VISITOR || "不限"} 次/天, 每 IP ${DAILY_PLANS_PER_IP || "不限"} 次/天; token 预算 ${DAILY_TOKEN_BUDGET || "不限"}, 费用预算 ${DAILY_COST_BUDGET ? `$${DAILY_COST_BUDGET}` : "不限"}`,
+	);
+	console.log(
+		`   访问门禁: ${AUTH_ENABLED ? `Basic Auth (用户 ${AUTH_USER}, /api/health 豁免)` : "未启用 (公网部署请设置 WEB_AUTH_USER / WEB_AUTH_PASS)"}`,
 	);
 	for (const s of registry.status) console.log(`   ${s.id}: ${s.status}${s.reason ? ` (${s.reason})` : ""}`);
 	console.log(

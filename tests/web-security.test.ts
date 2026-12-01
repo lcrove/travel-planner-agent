@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import {
+	basicAuthOk,
 	clientIp,
 	isDirectLocalRequest,
 	isLoopbackAddress,
@@ -82,6 +83,18 @@ test("requestOrigin: 兼容反向代理头并提供回退", () => {
 	assert.equal(requestOrigin(req, "127.0.0.1:5180"), "https://travel.example.com");
 	assert.equal(requestOrigin({ headers: { host: "127.0.0.1:5180" } }, "127.0.0.1:5180"), "http://127.0.0.1:5180");
 	assert.equal(requestOrigin({ headers: {} }, "127.0.0.1:5180"), "http://127.0.0.1:5180");
+});
+
+test("Basic Auth: 正确凭据通过, 缺失/错误/格式异常拒绝", () => {
+	const basic = (s: string) => `Basic ${Buffer.from(s).toString("base64")}`;
+	assert.equal(basicAuthOk(basic("alice:secret"), "alice", "secret"), true);
+	assert.equal(basicAuthOk(basic("alice:secret:with:colon"), "alice", "secret:with:colon"), true);
+	assert.equal(basicAuthOk(basic("alice:wrong"), "alice", "secret"), false);
+	assert.equal(basicAuthOk(basic("bob:secret"), "alice", "secret"), false);
+	assert.equal(basicAuthOk(undefined, "alice", "secret"), false);
+	assert.equal(basicAuthOk("Bearer abc", "alice", "secret"), false);
+	assert.equal(basicAuthOk(basic("no-colon"), "alice", "secret"), false);
+	assert.equal(basicAuthOk(`Basic ${Buffer.from("alice:secret").toString("base64")}`, "alice", "secret"), true);
 });
 
 test("Cookie: 解析/序列化, 默认 HttpOnly + SameSite=Lax", () => {
