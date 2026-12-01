@@ -94,6 +94,13 @@ h3 { font-size: 14px; margin: 0; font-weight: 600; }
 	background: var(--warn-soft); color: var(--warn); border: 1px solid #f3dca8;
 	display: flex; align-items: center; gap: 8px; flex-wrap: wrap;
 }
+.failure-card {
+	margin: 10px 0; padding: 12px 14px; border-radius: 10px; font-size: 13px;
+	background: var(--bad-soft); color: var(--bad); border: 1px solid #f0c9c4;
+}
+.failure-card .ftitle { font-weight: 600; }
+.failure-card .fmsg { margin: 6px 0 8px; white-space: pre-wrap; word-break: break-word; opacity: .9; }
+.failure-card .factions { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; }
 @keyframes pulse { 0%, 100% { box-shadow: 0 0 0 0 rgba(27, 100, 190, 0.45); } 50% { box-shadow: 0 0 0 5px rgba(27, 100, 190, 0); } }
 .menu {
 	position: absolute; right: 20px; top: 58px; width: 360px; max-height: 460px; overflow: auto; z-index: 30;

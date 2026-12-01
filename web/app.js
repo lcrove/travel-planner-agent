@@ -48,6 +48,8 @@ const ui = {
 	running: false,
 	queued: 0, // 排队位置 (0 = 未排队)
 	interrupted: false, // 上次规划因服务重启中断
+	failure: null, // { message, retry } 规划失败兜底
+	lastUserText: "", // 最近一条用户消息, 用于重试
 	runStart: 0,
 	streaming: "",
 	agents: new Map(), // agent -> { status, task, start, end, tools: Map(id -> call) }
@@ -186,6 +188,11 @@ function renderMessages() {
 	const html = list.map((m) => bubble(m.role, m.role === "user" ? esc(m.text) : md(m.text)));
 	if (ui.interrupted && !ui.running && !ui.queued)
 		html.unshift(`<div class="interrupt-notice">⚠️ 上次规划因服务重启中断，已完成的部分已保存。<button class="btn sm" type="button" data-resume="1">继续规划</button>或新建会话重新开始。</div>`);
+	if (ui.failure && !ui.running && !ui.queued)
+		html.push(`<div class="failure-card"><div class="ftitle">⚠️ 这次规划没有完成</div>
+			<div class="fmsg">${esc(String(ui.failure.message ?? "").slice(0, 300))}</div>
+			<div class="factions">${ui.failure.retry ? '<button class="btn sm primary" type="button" data-retry="1">重试</button>' : ""}
+			<span class="muted small">可以补充日期、预算或偏好后再试；若持续失败请稍后再来。</span></div></div>`);
 	if (ui.running && ui.streaming) html.push(bubble("assistant", md(ui.streaming), "streaming"));
 	if (!list.length && !ui.streaming)
 		html.push(`<div class="welcome"><div class="hero">🗺️</div><h3>想去哪里？</h3>
@@ -733,6 +740,11 @@ function applySnapshot(s) {
 	ui.running = s.running;
 	ui.queued = s.queue?.position ?? 0;
 	ui.interrupted = s.runtime?.status === "interrupted";
+	const lastUser = [...(s.transcript ?? [])].reverse().find((m) => m.role === "user");
+	if (lastUser?.text) ui.lastUserText = lastUser.text;
+	if (!s.running) {
+		ui.failure = s.runtime?.status === "error" ? { message: s.runtime.error || "上一次规划失败", retry: Boolean(ui.lastUserText) } : null;
+	}
 	ui.versions = s.versions;
 	ui.streaming = "";
 	if (s.trip.request.destination) tmap.centerOn(s.trip.request.destination);
@@ -751,6 +763,7 @@ function onTravel(e) {
 				ui.running = true;
 				ui.queued = 0;
 				ui.interrupted = false;
+				ui.failure = null;
 				renderMessages();
 				ui.runStart = Date.now();
 				ui.runEnd = undefined;
@@ -765,8 +778,14 @@ function onTravel(e) {
 				o.status = e.status === "idle" ? "done" : "error";
 				o.end = Date.now();
 				if (e.error) o.error = e.error;
-				if (e.status === "error") toast(`规划出错：${e.error}`);
+				if (e.status === "error") {
+					ui.failure = { message: e.error || "规划失败", retry: Boolean(ui.lastUserText) };
+					toast(`规划出错：${e.error}`);
+				} else if (e.status === "idle") {
+					ui.failure = null;
+				}
 				if (e.status === "aborted") toast("已中止");
+				renderMessages();
 				api("/api/snapshot").then(applySnapshot);
 			}
 			renderTop();
@@ -851,6 +870,8 @@ $("#chat-form").addEventListener("submit", async (ev) => {
 	ev.preventDefault();
 	const text = $("#chat-input").value.trim();
 	if (!text || ui.running || ui.queued) return;
+	ui.lastUserText = text;
+	ui.failure = null;
 	try {
 		ui.snap?.transcript.push({ role: "user", text });
 		renderMessages();
@@ -865,6 +886,12 @@ $("#chat-input").addEventListener("keydown", (ev) => {
 	if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) $("#chat-form").requestSubmit();
 });
 $("#messages").addEventListener("click", (ev) => {
+	const retry = ev.target.closest("[data-retry]");
+	if (retry && ui.lastUserText) {
+		$("#chat-input").value = ui.lastUserText;
+		$("#chat-form").requestSubmit();
+		return;
+	}
 	const resume = ev.target.closest("[data-resume]");
 	if (resume) {
 		$("#chat-input").value = "继续";
