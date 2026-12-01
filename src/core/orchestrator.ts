@@ -6,7 +6,7 @@ import { bus as globalBus, TravelEventBus } from "./events.js";
 import { MemoryPoiCache, type PoiCache } from "./poi-cache.js";
 import { checkReadiness, detectUnstated, dropStatedDateAssumptions, extractOrigin, FIELD_LABELS, type RequestField } from "./requirements.js";
 import { RoutePlanner, type PlanStepResult } from "./route-planner.js";
-import { newSessionId, SESSION_VERSION, type RunState, type SessionSnapshot, type SessionStore } from "./session.js";
+import { newSessionId, SESSION_VERSION, type RunState, type SessionSnapshot, type SessionStoreLike } from "./session.js";
 import { runSubAgent, type SubAgentSpec } from "./sub-agent.js";
 import { defineTool } from "./tool.js";
 import { TripState, type SectionKey } from "./trip-state.js";
@@ -56,7 +56,7 @@ export class TravelOrchestrator {
 		private specialists: SubAgentSpec[],
 		extraTools: AgentTool<any>[] = [],
 		/** 提供后每轮对话结束 (含出错/中断) 自动保存会话 */
-		private store?: SessionStore,
+		private store?: SessionStoreLike,
 		options: {
 			/** 景点坐标缓存钩子; 默认进程内缓存, 可替换为持久化实现 (见 src/core/poi-cache.ts) */
 			poiCache?: PoiCache;

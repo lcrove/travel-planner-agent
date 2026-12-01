@@ -45,6 +45,18 @@ export interface SessionInfo {
 	ownerId?: string;
 }
 
+/**
+ * Orchestrator 需要的会话存储能力。
+ * 开源版用文件 SessionStore; 落地项目用 PostgreSQL 实现, 不需要继承该类。
+ */
+export interface SessionStoreLike {
+	save(snapshot: SessionSnapshot): Promise<void>;
+	load(id: string): Promise<SessionSnapshot>;
+	list(filter?: { ownerId?: string; includeUnowned?: boolean }): Promise<SessionInfo[]>;
+	latest(): Promise<SessionInfo | undefined>;
+	remove(id: string): Promise<void>;
+}
+
 export function newSessionId(): string {
 	const ts = new Date().toISOString().replace(/[-:T]/g, "").slice(0, 14); // yyyyMMddHHmmss
 	return `${ts}-${randomBytes(3).toString("hex")}`;
