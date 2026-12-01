@@ -8,6 +8,7 @@
 ### 安全
 
 - **高德代理收紧**：`/_AMapService/*` 现在只允许 GET、只放行地图实际用到的路径（样式/矢量底图/POI/路线/地理编码等），校验 Origin/Referer 为本站，并按 IP 限流（默认 300 次/分钟）；新增 `WEB_ALLOWED_ORIGINS`、`WEB_TRUST_PROXY`、`AMAP_PROXY_RATE_LIMIT` 配置。公网部署需在高德控制台为 JS Key 配置域名白名单。
+- **多会话隔离**：Web 服务用 HttpOnly + SameSite Cookie 标识访客，每个访客独立的 orchestrator、`TravelEventBus`、行程版本 tracker 与 SSE 客户端；事件总线从全局单例改为注入到 `TripState` / `TravelOrchestrator` / 子 agent。会话快照新增 `ownerId`，`/api/sessions`、`/api/load` 按归属过滤，跨访客加载返回 403；空闲 30 分钟与实例上限（默认 100）自动回收。新增 `WEB_SESSION_IDLE_MS`、`WEB_MAX_SESSIONS`、`WEB_COOKIE_SECURE`。附两个访客并发规划的隔离集成测试。
 
 ## [0.1.0] - 2026-12-02
 

@@ -16,7 +16,7 @@ import type {
 	TransportData,
 } from "./schemas.js";
 
-import { bus } from "./events.js";
+import { bus as globalBus, TravelEventBus } from "./events.js";
 
 /** 固定活动 (漫展/演唱会/展会): 会作为指定日期的一个固定站点 */
 export interface TripEvent {
@@ -243,8 +243,11 @@ export class TripState {
 	/** 子 agent 运行日志; 与 plan 分开, reset_plan 不会清掉历史步骤 */
 	steps: AgentRunLog[] = [];
 
-	static fromJSON(json: TripStateJSON): TripState {
-		const s = new TripState();
+	/** Web 服务为每个访客注入独立总线; CLI / 单测使用进程级默认总线 */
+	constructor(readonly bus: TravelEventBus = globalBus) {}
+
+	static fromJSON(json: TripStateJSON, eventBus: TravelEventBus = globalBus): TripState {
+		const s = new TripState(eventBus);
 		s.request = json.request ?? {};
 		s.sections = json.sections ?? {};
 		s.assumed = json.assumed ?? [];
@@ -276,19 +279,19 @@ export class TripState {
 		if (!add.length) return;
 		this.assumed = [...this.assumed, ...add];
 		this.assumedTurn = turn;
-		bus.emitEvent({ type: "state_update", key: "request" });
+		this.bus.emitEvent({ type: "state_update", key: "request" });
 	}
 
 	/** 移除推测标记 (用户明确给出或确认) */
 	unmarkAssumed(fields?: string[]) {
 		const before = this.assumed.length;
 		this.assumed = fields ? this.assumed.filter((f) => !fields.includes(f)) : [];
-		if (this.assumed.length !== before) bus.emitEvent({ type: "state_update", key: "request" });
+		if (this.assumed.length !== before) this.bus.emitEvent({ type: "state_update", key: "request" });
 	}
 
 	updateRequest(patch: TripRequest) {
 		this.request = { ...this.request, ...stripUndefined(patch) };
-		bus.emitEvent({ type: "state_update", key: "request" });
+		this.bus.emitEvent({ type: "state_update", key: "request" });
 	}
 
 	get<K extends SectionKey>(key: K): TripSection<K> | undefined {
@@ -297,7 +300,7 @@ export class TripState {
 
 	write<K extends SectionKey>(key: K, author: string, summary: string, data: SectionDataMap[K]) {
 		(this.sections as Record<string, TripSection>)[key] = { author, summary, data, updatedAt: Date.now() };
-		bus.emitEvent({ type: "state_update", key });
+		this.bus.emitEvent({ type: "state_update", key });
 	}
 
 	// ---------------- 增量路线 ----------------
