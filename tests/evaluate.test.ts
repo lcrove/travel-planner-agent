@@ -100,3 +100,19 @@ test("评测: 大景区 '继续游览' 不算重复景点", () => {
 	assert.ok(!r.issues.some((i) => /景点重复/.test(i.text)), JSON.stringify(r.issues));
 	assert.equal(r.metrics.sights, 5);
 });
+
+test("评测: 缺午餐与超过 90 分钟空档扣合理性", () => {
+	const days = structuredClone(goodDays);
+	days[0]!.stops = [
+		stop("station", "杭州东", "08:00"),
+		stop("sight", "南宋御街", "09:00", "11:00"),
+		stop("sight", "清河坊街", "13:30", "16:00"),
+		stop("meal", "楼外楼", "17:30", "18:30"),
+		stop("hotel", "酒店", "19:00"),
+	];
+	const r = evaluateTrip(trip(days));
+	const texts = r.issues.map((i) => i.text).join("\n");
+	assert.match(texts, /缺午餐/);
+	assert.match(texts, /分钟空档/);
+	assert.ok(r.scores["合理性"] < 100);
+});

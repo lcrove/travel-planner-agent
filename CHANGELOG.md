@@ -22,6 +22,11 @@
 - **Provider 熔断**：新增 `src/integrations/circuit.ts`，连续 5 次上游类错误（5xx/429/超时/网络）后熔断 60 秒，冷却后单请求探测恢复；参数错误与主动中止不计入。熔断期间仍可返回未过期缓存，前端「外部服务」显示 `degraded`/「暂不可用」及原因。`mcp.config.json` 支持顶层与 provider 级 `circuitBreaker` 配置。
 - **容量文档**：`docs/deployment.md` 增加缓存 TTL、全局限流、熔断行为与高德免费配额降级说明；新增缓存/熔断/失败判定单元测试。
 
+### 质量兜底
+
+- **失败兜底与重试**：规划出错时前端展示简化原因与「重试」按钮，自动保留最近一条用户需求；中断会话可继续规划。快照中的 `runtime.error` 也会在重新打开会话时还原失败卡片。
+- **低分案例回归**：补充“缺午餐 / 超过 90 分钟空档”评测回归测试；`docs/evaluation.md` 增加低分案例覆盖表与新增案例流程（最小 fixture → 先写失败测试 → 修复）。
+
 ### 运维与部署
 
 - **数据保留**：新增 `src/core/retention.ts` 与 `npm run cleanup`，按 `DATA_RETENTION_DAYS`（默认 30 天）清理会话 JSON 与步骤转录，按 `USAGE_RETENTION_DAYS`（默认 90 天）清理用量台账；Web 服务启动后及每 `CLEANUP_INTERVAL_MS`（默认 6 小时）自动清理，排除正在使用/排队的会话。支持 `--dry-run`。
