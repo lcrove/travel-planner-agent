@@ -10,7 +10,7 @@
 > 项目状态：v1，仍在持续迭代。
 
 > [!WARNING]
-> **当前版本没有账号体系、配额熔断与完整的公网防护。** 默认只监听 `127.0.0.1`，请勿直接暴露到公网。对外部署前请阅读 [SECURITY.md](SECURITY.md)，并完成 [公开发布计划](docs/public-launch-plan.md) 阶段 B 的安全阻断项（账号门禁、并发排队、配额与预算熔断、安全响应头等）。
+> **开源版是单用户本地工具，不包含账号、访客隔离、配额/预算熔断与多实例调度。** 默认只监听 `127.0.0.1`，请勿直接暴露到公网。需要多用户/登录/配额/公网部署能力请使用私有落地项目；公网安全注意事项见 [SECURITY.md](SECURITY.md)。
 
 ## 功能特性
 
@@ -24,14 +24,11 @@
 - **同片区备选替换**：行程完成后按天列出同一片区（≤3km）内未安排的候选景点；用户选定后调用 `replace_attraction` 只重排当天，其他天不变。
 - **异步行程评审**：每排完一天或一段后检查时间、动线、节奏和预算，只写告警，不阻塞主流程。
 - **Web UI**：SSE 实时展示各 agent 进度，内嵌高德地图实时绘制路线，支持行程版本对比、共享黑板与步骤日志。
-- **访客隔离**：Web 端用 HttpOnly Cookie 标识访客，每个访客拥有独立的 orchestrator、事件总线与会话列表；会话快照记录归属，空闲 30 分钟或达到实例上限后回收。
-- **并发与排队**：全局最多 2 个规划同时运行，其余按 FIFO 排队；每个访客同时只能有 1 个规划，排队位置通过 SSE 实时显示，单次规划超过 10 分钟自动中止。
-- **配额与预算熔断**：每访客 / 每 IP 每日规划次数上限（默认 3 / 5 次），全局每日 token 与费用预算用完后停止接单并打告警日志；每次规划的模型、token 与估算费用写入 `output/usage/usage-<day>.jsonl`，`GET /api/usage` 可查当前用量；写接口按 IP 限流。
-- **访问门禁（过渡）**：设置 `WEB_AUTH_USER` / `WEB_AUTH_PASS` 后全站启用 HTTP Basic Auth，仅 `/api/health` 豁免；正式账号体系见公开发布计划阶段 D3。
+- **开源版边界**：不提供登录、用户隔离、配额/预算熔断、分布式排队与多实例部署；这些能力位于私有落地项目。
 - **HTTP 安全加固**：统一发送 CSP（放行高德域名）、HSTS（仅 HTTPS）、`X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options`；写接口校验 Origin / `Sec-Fetch-Site`；500 响应只返回 `requestId`，详情写日志；外部链接仅允许 `http(s)`。Caddy 示例见 [`deploy/Caddyfile.example`](deploy/Caddyfile.example)。
-- **可观测性**：单行 JSON 日志（`requestId` / `visitorId` / `sessionId` / 脱敏 / IP 打码）、可选 Sentry（`SENTRY_DSN`）或错误 webhook（`ERROR_WEBHOOK_URL`）、`/api/health` 供外部探活告警。详见 [docs/deployment.md](docs/deployment.md)。
-- **反馈入口**：右上角「反馈」链接由 `FEEDBACK_URL` 配置（默认上游 GitHub Issues，设为空可隐藏），便于内测收集问题。
-- **共享缓存与熔断**：外部工具结果按「工具 + 参数」跨访客缓存（高德 10 分钟、12306 1 分钟、飞猪 5 分钟），并发相同查询只请求一次；provider 连续失败自动熔断，前端「外部服务」显示数据源暂不可用，缓存仍可命中。
+- **可观测性**：单行 JSON 日志（`requestId` / `sessionId` / 脱敏 / IP 打码）、可选 Sentry（`SENTRY_DSN`）或错误 webhook（`ERROR_WEBHOOK_URL`）、`/api/health` 供外部探活告警。详见 [docs/deployment.md](docs/deployment.md)。
+- **反馈入口**：右上角「反馈」链接由 `FEEDBACK_URL` 配置（默认上游 GitHub Issues，设为空可隐藏）。
+- **共享缓存与熔断**：外部工具结果按「工具 + 参数」在进程内缓存（高德 10 分钟、12306 1 分钟、飞猪 5 分钟），并发相同查询只请求一次；provider 连续失败自动熔断，前端「外部服务」显示数据源暂不可用，缓存仍可命中。
 - **失败兜底**：规划出错时页面展示简化原因与「重试」按钮，保留最近一条需求；重启中断可「继续规划」，也可新建会话重来。
 - **会话持久化与重启恢复**：自动保存、恢复与中断续跑；进行中的规划在进程重启后会标记为「已中断」，已完成步骤不丢失，页面可一键继续。
 - **离线可跑**：mock 模式无需任何 API Key 即可跑通完整流程；固定随机种子可复现同一次规划。
@@ -117,20 +114,19 @@ docker compose run --rm travel-planner src/index.ts --mock   # 容器内跑 CLI
 
 首次启动需要连接飞猪 / 12306 / 高德 MCP，通常 10–20 秒后健康检查通过。修改 `.env` 后执行 `docker compose up -d` 重建容器生效（不需要重新 build）。
 
-### 公网部署（当前仅限受控内测）
+### 部署边界
 
 > [!CAUTION]
-> 当前**没有账号体系与配额熔断**。访客隔离（Cookie + 独立事件总线）已完成，但仍需完成公开发布计划阶段 B 的其余阻断项后，才可对公众开放。
+> 开源版**没有账号、配额与多用户隔离**，只能单用户本地/内网使用，请勿直接暴露公网。需要登录、用户隔离、配额与多实例部署，请使用私有落地项目。
 
-若确需在受控环境通过反向代理访问：
+若在可信内网通过反向代理访问：
 
-- 设置 `WEB_AUTH_USER` / `WEB_AUTH_PASS` 启用访问门禁（`/api/health` 豁免，供探活使用）。
-- 设置 `WEB_ALLOWED_ORIGINS=https://你的域名`（否则高德代理与写接口只接受本机来源）。
+- 设置 `WEB_ALLOWED_ORIGINS=https://你的内网域名`（否则高德代理与写接口只接受本机来源）。
 - 反向代理后设置 `WEB_TRUST_PROXY=1`，并确认代理会覆盖而不是透传客户端传入的 `X-Forwarded-*`。
 - 在高德开放平台为「Web端(JS API)」Key 配置域名白名单。
 - `/_AMapService` 代理已限制为 GET、地图实际用到的路径、同源来源与每 IP 限流；高德控制台的配额与告警仍需单独配置。
 
-反向代理可直接参考 [`deploy/Caddyfile.example`](deploy/Caddyfile.example)：Caddy 自动申请 HTTPS；SSE 必须关闭缓冲（`flush_interval -1`）；读写超时 ≥ 10 分钟（与 `PLAN_TIMEOUT_MS` 对齐）。应用本身也会发送 CSP、HSTS（仅 HTTPS）、`X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options` 等安全头。
+反向代理可直接参考 [`deploy/Caddyfile.example`](deploy/Caddyfile.example)：Caddy 自动申请 HTTPS；SSE 必须关闭缓冲（`flush_interval -1`）；读写超时 ≥ 10 分钟。应用本身也会发送 CSP、HSTS（仅 HTTPS）、`X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options` 等安全头。
 
 ## 使用
 
