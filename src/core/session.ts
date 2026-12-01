@@ -19,6 +19,8 @@ export interface SessionSnapshot {
 	createdAt: number;
 	updatedAt: number;
 	model: { provider: string; id: string };
+	/** 会话归属 (Web 访客 id); 旧版本会话没有此字段 */
+	ownerId?: string;
 	messages: AgentMessage[];
 	trip: TripStateJSON;
 }
@@ -28,6 +30,7 @@ export interface SessionInfo {
 	title: string;
 	updatedAt: number;
 	turns: number;
+	ownerId?: string;
 }
 
 export function newSessionId(): string {
@@ -62,7 +65,11 @@ export class SessionStore {
 		return raw;
 	}
 
-	async list(): Promise<SessionInfo[]> {
+	/**
+	 * 列出会话。Web 多会话模式下传 ownerId 只返回该访客的会话;
+	 * includeUnowned 仅用于本机直接访问时兼容阶段 B 之前产生的旧会话。
+	 */
+	async list(filter?: { ownerId?: string; includeUnowned?: boolean }): Promise<SessionInfo[]> {
 		let files: string[];
 		try {
 			files = (await readdir(this.dir)).filter((f) => f.endsWith(".json"));
@@ -70,16 +77,26 @@ export class SessionStore {
 			return [];
 		}
 		const infos = await Promise.all(
-			files.map(async (f) => {
+			files.map(async (f): Promise<SessionInfo | undefined> => {
 				try {
 					const s = await this.load(f.slice(0, -5));
-					return { id: s.id, title: s.title, updatedAt: s.updatedAt, turns: s.messages.filter((m) => m.role === "user").length };
+					return {
+						id: s.id,
+						title: s.title,
+						updatedAt: s.updatedAt,
+						turns: s.messages.filter((m) => m.role === "user").length,
+						ownerId: s.ownerId,
+					};
 				} catch {
 					return undefined;
 				}
 			}),
 		);
-		return infos.filter((x): x is SessionInfo => !!x).sort((a, b) => b.updatedAt - a.updatedAt);
+		let out = infos.filter((x): x is SessionInfo => !!x);
+		if (filter?.ownerId) {
+			out = out.filter((s) => s.ownerId === filter.ownerId || (filter.includeUnowned === true && !s.ownerId));
+		}
+		return out.sort((a, b) => b.updatedAt - a.updatedAt);
 	}
 
 	async latest(): Promise<SessionInfo | undefined> {

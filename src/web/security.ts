@@ -4,7 +4,7 @@
  */
 import type { IncomingHttpHeaders } from "node:http";
 
-type RequestInfo = {
+export type RequestInfo = {
 	headers: IncomingHttpHeaders;
 	socket?: { remoteAddress?: string };
 };
@@ -74,6 +74,57 @@ export function isOriginAllowed(origin: string | null, allowedOrigins: string[])
 	if (configured.length > 0) return configured.includes(normalized);
 	const host = new URL(normalized).hostname;
 	return host === "localhost" || host === "127.0.0.1" || host === "::1" || host === "[::1]";
+}
+
+/** 解析 Cookie 头; 忽略非法编码, 不抛异常 */
+export function parseCookies(header: string | undefined): Record<string, string> {
+	const out: Record<string, string> = {};
+	if (!header) return out;
+	for (const part of header.split(";")) {
+		const i = part.indexOf("=");
+		if (i <= 0) continue;
+		const name = part.slice(0, i).trim();
+		const value = part.slice(i + 1).trim();
+		if (!name) continue;
+		try {
+			out[name] = decodeURIComponent(value);
+		} catch {
+			out[name] = value;
+		}
+	}
+	return out;
+}
+
+/** 生成 Set-Cookie 值; 默认 HttpOnly + SameSite=Lax + 30 天 */
+export function serializeCookie(
+	name: string,
+	value: string,
+	opts: { maxAgeSeconds?: number; secure?: boolean; sameSite?: "Lax" | "Strict" | "None"; path?: string; httpOnly?: boolean } = {},
+): string {
+	const parts = [
+		`${name}=${encodeURIComponent(value)}`,
+		`Path=${opts.path ?? "/"}`,
+		`Max-Age=${opts.maxAgeSeconds ?? 30 * 24 * 60 * 60}`,
+		`SameSite=${opts.sameSite ?? "Lax"}`,
+	];
+	if (opts.httpOnly !== false) parts.push("HttpOnly");
+	if (opts.secure) parts.push("Secure");
+	return parts.join("; ");
+}
+
+export function isLoopbackAddress(addr: string | undefined): boolean {
+	if (!addr) return false;
+	const a = addr.startsWith("::ffff:") ? addr.slice("::ffff:".length) : addr;
+	return a === "::1" || a === "[::1]" || a.startsWith("127.");
+}
+
+/**
+ * 是否是本机直接访问 (未经反向代理): 用于只在本机兼容阶段 B 之前的无归属会话。
+ * 只要出现任何 X-Forwarded-* / X-Real-IP 就视为经代理, 避免代理后的公网访客被误判为本机。
+ */
+export function isDirectLocalRequest(req: RequestInfo): boolean {
+	if (!isLoopbackAddress(req.socket?.remoteAddress)) return false;
+	return !Object.keys(req.headers).some((k) => k.startsWith("x-forwarded-") || k === "x-real-ip");
 }
 
 /** 简单滑动窗口限流器: 每个 key 在 windowMs 内最多 limit 次; 内存随活跃 key 数量增长, 过期记录自动清理。 */

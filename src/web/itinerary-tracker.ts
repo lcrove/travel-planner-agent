@@ -4,7 +4,7 @@
  * itinerary 每次更新生成一个新版本, 与上一版本对比每天的地点增删,
  * 通过 bus 广播 { type: "plan" }。前端 (高德 JS API) 据此绘制每日路线并展示里程/耗时变化。
  */
-import { bus, type ItineraryVersion, type TravelEvent } from "../core/events.js";
+import { bus as globalBus, type ItineraryVersion, type TravelEvent, type TravelEventBus } from "../core/events.js";
 import type { ItineraryData } from "../core/schemas.js";
 import type { TripState } from "../core/trip-state.js";
 
@@ -12,8 +12,11 @@ export class ItineraryTracker {
 	versions: ItineraryVersion[] = [];
 	private unsubscribe: () => void;
 
-	constructor(private getState: () => TripState) {
-		this.unsubscribe = bus.onEvent((e: TravelEvent) => {
+	constructor(
+		private getState: () => TripState,
+		private readonly bus: TravelEventBus = globalBus,
+	) {
+		this.unsubscribe = this.bus.onEvent((e: TravelEvent) => {
 			if (e.type === "state_update" && e.key === "itinerary") this.record();
 		});
 	}
@@ -38,7 +41,7 @@ export class ItineraryTracker {
 	}
 
 	private emit() {
-		bus.emitEvent({ type: "plan", versions: this.versions });
+		this.bus.emitEvent({ type: "plan", versions: this.versions });
 	}
 }
 

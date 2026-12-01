@@ -2,7 +2,6 @@ import { Agent, type AgentTool } from "@mariozechner/pi-agent-core";
 import { Type, type Model, type TSchema } from "@mariozechner/pi-ai";
 import { getApiKey, thinkingFor } from "../config.js";
 import { renderPrompt } from "../prompts/index.js";
-import { bus } from "./events.js";
 import { SECTION_SCHEMAS } from "./schemas.js";
 import { defineTool } from "./tool.js";
 import { renderBudgetTable, type SectionDataMap, type SectionKey, type TripState } from "./trip-state.js";
@@ -172,7 +171,7 @@ export async function runSubAgent(
 			toolStarted.set(e.toolCallId, Date.now());
 		}
 		if (e.type === "tool_execution_start") {
-			bus.emitEvent({ type: "tool_call", agent: spec.id, tool: e.toolName, args: e.args, id: e.toolCallId });
+			ctx.state.bus.emitEvent({ type: "tool_call", agent: spec.id, tool: e.toolName, args: e.args, id: e.toolCallId });
 		}
 		if (e.type === "tool_execution_end" && e.toolName !== "submit_result") {
 			const started = toolStarted.get(e.toolCallId);
@@ -180,7 +179,7 @@ export async function runSubAgent(
 		}
 		if (e.type === "tool_execution_end") {
 			const error = e.isError ? resultText(e.result) : undefined;
-			bus.emitEvent({ type: "tool_result", agent: spec.id, tool: e.toolName, isError: e.isError, error, id: e.toolCallId });
+			ctx.state.bus.emitEvent({ type: "tool_result", agent: spec.id, tool: e.toolName, isError: e.isError, error, id: e.toolCallId });
 		}
 	});
 
@@ -193,7 +192,7 @@ export async function runSubAgent(
 		agent.abort();
 	}, timeoutMs);
 
-	bus.emitEvent({ type: "agent_start", agent: spec.id, task });
+	ctx.state.bus.emitEvent({ type: "agent_start", agent: spec.id, task });
 	try {
 		await agent.prompt(renderPrompt("sub-agent-task", { tripState: ctx.contextText ?? ctx.state.render(), task }));
 		// 模型直接用文本作答而没提交时, 提醒它按 schema 提交
@@ -215,12 +214,12 @@ export async function runSubAgent(
 					: agent.state.errorMessage;
 		const message = reason ?? "未能提交符合 schema 的结构化结果";
 		await dumpTranscript(spec.id, agent, ctx.transcriptPath, { task, error: message }).catch(() => {});
-		bus.emitEvent({ type: "agent_end", agent: spec.id, summary: `❌ ${message}` });
+		ctx.state.bus.emitEvent({ type: "agent_end", agent: spec.id, summary: `❌ ${message}` });
 		throw new Error(`[${spec.id}] ${message}`);
 	}
 
 	if (ctx.transcriptPath) await dumpTranscript(spec.id, agent, ctx.transcriptPath, { task, summary: submitted }).catch(() => {});
-	bus.emitEvent({ type: "agent_end", agent: spec.id, summary: submitted });
+	ctx.state.bus.emitEvent({ type: "agent_end", agent: spec.id, summary: submitted });
 	return {
 		agent: spec.id,
 		summary: submitted,

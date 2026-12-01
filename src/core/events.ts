@@ -26,7 +26,7 @@ export type TravelEvent =
 	| { type: "run_status"; status: "running" | "idle" | "error" | "aborted"; error?: string }
 	| { type: "plan"; versions: ItineraryVersion[] };
 
-class TravelEventBus extends EventEmitter {
+export class TravelEventBus extends EventEmitter {
 	constructor() {
 		super();
 		this.setMaxListeners(100);
@@ -40,4 +40,9 @@ class TravelEventBus extends EventEmitter {
 	}
 }
 
+/**
+ * 进程级默认总线 (CLI / e2e 使用)。
+ * Web 服务为每个访客创建独立的 TravelEventBus 并注入 orchestrator / TripState,
+ * 避免不同访客的 SSE 收到彼此的事件。
+ */
 export const bus = new TravelEventBus();

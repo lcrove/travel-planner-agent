@@ -2,7 +2,7 @@ import { Agent, type AgentMessage, type AgentTool } from "@mariozechner/pi-agent
 import { Type, type Model } from "@mariozechner/pi-ai";
 import { getApiKey, thinking } from "../config.js";
 import { renderPrompt } from "../prompts/index.js";
-import { bus } from "./events.js";
+import { bus as globalBus, TravelEventBus } from "./events.js";
 import { MemoryPoiCache, type PoiCache } from "./poi-cache.js";
 import { checkReadiness, detectUnstated, dropStatedDateAssumptions, extractOrigin, FIELD_LABELS, type RequestField } from "./requirements.js";
 import { RoutePlanner, type PlanStepResult } from "./route-planner.js";
@@ -27,9 +27,13 @@ const HARD_ORCHESTRATOR_TURNS = 50;
  *  - 汇总黑板结果, 输出最终旅行方案
  */
 export class TravelOrchestrator {
-	state = new TripState();
+	state: TripState;
 	sessionId = newSessionId();
 	private createdAt = Date.now();
+	/** 每个 Web 访客独立的事件总线; CLI 使用进程级默认总线 */
+	private readonly eventBus: TravelEventBus;
+	/** 会话归属 (Web 访客 id); CLI 不设置 */
+	private readonly ownerId?: string;
 	readonly agent: Agent;
 	private readonly routePlanner: RoutePlanner;
 	/** 单轮对话的工具/搜索/turn 预算; 防止模型在搜索或确认环节无限循环 */
@@ -51,8 +55,15 @@ export class TravelOrchestrator {
 		options: {
 			/** 景点坐标缓存钩子; 默认进程内缓存, 可替换为持久化实现 (见 src/core/poi-cache.ts) */
 			poiCache?: PoiCache;
+			/** 事件总线; Web 服务按访客注入, 默认使用进程级总线 */
+			bus?: TravelEventBus;
+			/** 会话归属 (Web 访客 id), 写入会话快照 */
+			ownerId?: string;
 		} = {},
 	) {
+		this.eventBus = options.bus ?? globalBus;
+		this.ownerId = options.ownerId;
+		this.state = new TripState(this.eventBus);
 		this.routePlanner = new RoutePlanner({
 			specialists,
 			model,
@@ -89,14 +100,14 @@ export class TravelOrchestrator {
 				void this.save().catch(() => {});
 			}
 			if (e.type === "message_update" && e.assistantMessageEvent.type === "text_delta") {
-				bus.emitEvent({ type: "text_delta", agent: "orchestrator", delta: e.assistantMessageEvent.delta });
+				this.eventBus.emitEvent({ type: "text_delta", agent: "orchestrator", delta: e.assistantMessageEvent.delta });
 			}
 			if (e.type === "tool_execution_start") {
-				bus.emitEvent({ type: "tool_call", agent: "orchestrator", tool: e.toolName, args: e.args, id: e.toolCallId });
+				this.eventBus.emitEvent({ type: "tool_call", agent: "orchestrator", tool: e.toolName, args: e.args, id: e.toolCallId });
 			}
 			if (e.type === "tool_execution_end") {
 				const error = e.isError ? (e.result?.content ?? []).map((c: { text?: string }) => c.text ?? "").join("").slice(0, 200) : undefined;
-				bus.emitEvent({ type: "tool_result", agent: "orchestrator", tool: e.toolName, isError: e.isError, error, id: e.toolCallId });
+				this.eventBus.emitEvent({ type: "tool_result", agent: "orchestrator", tool: e.toolName, isError: e.isError, error, id: e.toolCallId });
 				if (e.toolName === "plan_step") {
 					this.planStepFailures = e.isError ? this.planStepFailures + 1 : 0;
 					// plan_step 可能跑很久; 每步结束立即落盘, 崩溃后可以从 plan.phase 继续
@@ -118,7 +129,7 @@ export class TravelOrchestrator {
 		this.turns = 0;
 		this.planStepFailures = 0;
 		this.lastPlanResult = undefined;
-		bus.emitEvent({ type: "run_status", status: "running" });
+		this.eventBus.emitEvent({ type: "run_status", status: "running" });
 		try {
 			await this.agent.prompt(userInput);
 			this.appendCodeFinalIfDone();
@@ -127,7 +138,7 @@ export class TravelOrchestrator {
 		}
 		const err = this.agent.state.errorMessage;
 		const aborted = this.agent.state.messages.at(-1)?.role === "assistant" && (this.agent.state.messages.at(-1) as { stopReason?: string }).stopReason === "aborted";
-		bus.emitEvent({ type: "run_status", status: aborted ? "aborted" : err ? "error" : "idle", error: err });
+		this.eventBus.emitEvent({ type: "run_status", status: aborted ? "aborted" : err ? "error" : "idle", error: err });
 		if (err && !aborted) throw new Error(err);
 	}
 
@@ -149,6 +160,7 @@ export class TravelOrchestrator {
 			createdAt: this.createdAt,
 			updatedAt: Date.now(),
 			model: { provider: this.model.provider, id: this.model.id },
+			ownerId: this.ownerId,
 			messages: this.agent.state.messages,
 			trip: this.state.toJSON(),
 		};
@@ -170,7 +182,7 @@ export class TravelOrchestrator {
 		this.routePlanner.reset();
 		this.sessionId = snap.id;
 		this.createdAt = snap.createdAt;
-		this.state = TripState.fromJSON(snap.trip);
+		this.state = TripState.fromJSON(snap.trip, this.eventBus);
 		this.agent.reset();
 		this.agent.state.messages = dropDanglingToolCalls(snap.messages);
 	}
@@ -181,7 +193,7 @@ export class TravelOrchestrator {
 		this.routePlanner.reset();
 		this.sessionId = newSessionId();
 		this.createdAt = Date.now();
-		this.state = new TripState();
+		this.state = new TripState(this.eventBus);
 		this.agent.reset();
 	}
 
@@ -218,7 +230,7 @@ export class TravelOrchestrator {
 			timestamp: Date.now(),
 		};
 		this.agent.state.messages.push(message);
-		bus.emitEvent({ type: "text_delta", agent: "orchestrator", delta: result.summary });
+		this.eventBus.emitEvent({ type: "text_delta", agent: "orchestrator", delta: result.summary });
 	}
 
 	/**
@@ -478,7 +490,7 @@ export class TravelOrchestrator {
 				if (scope === "all") clear.push("transport");
 				for (const k of clear) {
 					delete this.state.sections[k];
-					bus.emitEvent({ type: "state_update", key: k });
+					this.eventBus.emitEvent({ type: "state_update", key: k });
 				}
 				return { reset: true, scope, next: "请重新调用 plan_step, 从交通开始逐步规划" };
 			},

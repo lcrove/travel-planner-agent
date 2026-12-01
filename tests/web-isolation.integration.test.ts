@@ -1,0 +1,200 @@
+/**
+ * 多会话隔离验收测试: 启动真实 Web 服务 (mock), 两个访客各自带 Cookie 并发规划, 断言:
+ * - 快照/会话 id 独立
+ * - SSE 事件互不可见
+ * - 会话列表互不可见, 不能加载对方的会话
+ * 使用临时目录作为 cwd, 不污染仓库内的 sessions/ output/。
+ */
+import assert from "node:assert/strict";
+import { spawn, type ChildProcess } from "node:child_process";
+import { mkdtemp, rm } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { test } from "node:test";
+import { fileURLToPath } from "node:url";
+
+const ROOT = resolve(fileURLToPath(new URL("..", import.meta.url)));
+const TSX = join(ROOT, "node_modules", "tsx", "dist", "cli.mjs");
+const SERVER = join(ROOT, "src", "web", "server.ts");
+const DEMO = "12 月 5 日到 7 日和女朋友从上海去杭州, 12 月 6 日参加杭州漫展, 预算 4000, 喜欢历史和美食";
+
+const sleep = (ms: number) => new Promise((r) => setTimeout(r, ms));
+
+async function waitFor<T>(fn: () => Promise<T | undefined>, timeoutMs: number, label: string): Promise<T> {
+	const started = Date.now();
+	let lastError: unknown;
+	while (Date.now() - started < timeoutMs) {
+		try {
+			const value = await fn();
+			if (value) return value;
+		} catch (err) {
+			lastError = err;
+		}
+		await sleep(300);
+	}
+	throw new Error(`等待超时: ${label}${lastError ? ` (${String(lastError)})` : ""}`);
+}
+
+function visitorCookie(res: Response): string {
+	const cookies = res.headers.getSetCookie();
+	const raw = cookies.find((c) => c.startsWith("tp_visitor="));
+	assert.ok(raw, "响应应下发 tp_visitor Cookie");
+	return raw.split(";")[0]!;
+}
+
+/** 从 SSE 文本里提取每条 travel 事件的 sessionId */
+function travelSessionIds(text: string): string[] {
+	const ids: string[] = [];
+	for (const block of text.split("\n\n")) {
+		if (!block.includes("event: travel")) continue;
+		const dataLine = block.split("\n").find((l) => l.startsWith("data: "));
+		if (!dataLine) continue;
+		try {
+			const data = JSON.parse(dataLine.slice("data: ".length)) as { sessionId?: string };
+			if (data.sessionId) ids.push(data.sessionId);
+		} catch {
+			/* 不完整的事件块, 忽略 */
+		}
+	}
+	return ids;
+}
+
+async function openSSE(base: string, cookie: string): Promise<{ text: () => string; close: () => void }> {
+	const controller = new AbortController();
+	const res = await fetch(`${base}/api/events`, { headers: { cookie }, signal: controller.signal });
+	assert.equal(res.status, 200);
+	let text = "";
+	const reader = res.body!.getReader();
+	const decoder = new TextDecoder();
+	void (async () => {
+		try {
+			for (;;) {
+				const { done, value } = await reader.read();
+				if (done) break;
+				text += decoder.decode(value, { stream: true });
+			}
+		} catch {
+			/* abort 时正常结束 */
+		}
+	})();
+	return { text: () => text, close: () => controller.abort() };
+}
+
+test("两个访客并发规划: 快照/SSE/会话列表互不可见", { timeout: 150_000 }, async () => {
+	const dir = await mkdtemp(join(tmpdir(), "tp-web-isolation-"));
+	const port = 5500 + Math.floor(Math.random() * 400);
+	const base = `http://127.0.0.1:${port}`;
+	let child: ChildProcess | undefined;
+	let sseA: { close: () => void } | undefined;
+	let sseB: { close: () => void } | undefined;
+	let logs = "";
+
+	try {
+		child = spawn(process.execPath, [TSX, SERVER, "--mock"], {
+			cwd: dir,
+			env: { ...process.env, WEB_PORT: String(port), WEB_HOST: "127.0.0.1", WEB_TRUST_PROXY: "0", WEB_ALLOWED_ORIGINS: "" },
+			stdio: ["ignore", "pipe", "pipe"],
+		});
+		child.stdout?.on("data", (d) => (logs += String(d)));
+		child.stderr?.on("data", (d) => (logs += String(d)));
+
+		await waitFor(
+			async () => {
+				try {
+					const res = await fetch(`${base}/api/health`);
+					return res.ok ? true : undefined;
+				} catch {
+					return undefined;
+				}
+			},
+			30_000,
+			"Web 服务启动",
+		);
+
+		// 建立两个访客身份 (Cookie 由服务端下发)
+		const initA = await fetch(`${base}/api/snapshot`);
+		const initB = await fetch(`${base}/api/snapshot`);
+		assert.equal(initA.status, 200);
+		assert.equal(initB.status, 200);
+		const cookieA = visitorCookie(initA);
+		const cookieB = visitorCookie(initB);
+		const snapA0 = (await initA.json()) as { session: { id: string } };
+		const snapB0 = (await initB.json()) as { session: { id: string } };
+		assert.notEqual(snapA0.session.id, snapB0.session.id, "两个访客应有独立会话");
+
+		const streamA = await openSSE(base, cookieA);
+		const streamB = await openSSE(base, cookieB);
+		sseA = streamA;
+		sseB = streamB;
+
+		// 并发规划
+		const chat = async (cookie: string) => {
+			const res = await fetch(`${base}/api/chat`, {
+				method: "POST",
+				headers: { "content-type": "application/json", cookie },
+				body: JSON.stringify({ text: DEMO }),
+			});
+			assert.equal(res.status, 202, await res.text());
+		};
+		await Promise.all([chat(cookieA), chat(cookieB)]);
+
+		const snapshot = async (cookie: string) => {
+			const res = await fetch(`${base}/api/snapshot`, { headers: { cookie } });
+			assert.equal(res.status, 200);
+			return (await res.json()) as {
+				running: boolean;
+				session: { id: string };
+				trip: { plan?: { phase?: string } };
+				transcript: { role: string }[];
+			};
+		};
+		const done = (s: Awaited<ReturnType<typeof snapshot>>) => !s.running && (s.trip.plan?.phase === "done" || s.transcript.length >= 2);
+
+		const finalA = await waitFor(async () => {
+			const s = await snapshot(cookieA);
+			return done(s) ? s : undefined;
+		}, 120_000, "访客 A 规划完成");
+		const finalB = await waitFor(async () => {
+			const s = await snapshot(cookieB);
+			return done(s) ? s : undefined;
+		}, 120_000, "访客 B 规划完成");
+
+		// 事件隔离: 两个访客各自收到大量事件, 但每条都只属于自己
+		const idsA = travelSessionIds(streamA.text());
+		const idsB = travelSessionIds(streamB.text());
+		assert.ok(idsA.length > 0, "A 应收到自己的规划事件");
+		assert.ok(idsB.length > 0, "B 应收到自己的规划事件");
+		assert.deepEqual([...new Set(idsA)], [finalA.session.id], "A 的事件不能来自其他会话");
+		assert.deepEqual([...new Set(idsB)], [finalB.session.id], "B 的事件不能来自其他会话");
+		assert.ok(!idsB.includes(finalA.session.id), "B 不应收到 A 的事件");
+		assert.ok(!idsA.includes(finalB.session.id), "A 不应收到 B 的事件");
+
+		// 会话列表隔离
+		const [listA, listB] = await Promise.all([
+			fetch(`${base}/api/sessions`, { headers: { cookie: cookieA } }).then((r) => r.json() as Promise<{ id: string }[]>),
+			fetch(`${base}/api/sessions`, { headers: { cookie: cookieB } }).then((r) => r.json() as Promise<{ id: string }[]>),
+		]);
+		assert.ok(listA.some((s) => s.id === finalA.session.id), "A 的列表应包含自己的会话");
+		assert.ok(!listB.some((s) => s.id === finalA.session.id), "B 的列表不应包含 A 的会话");
+		assert.ok(listB.some((s) => s.id === finalB.session.id), "B 的列表应包含自己的会话");
+
+		// 归属校验: B 不能加载 A 的会话
+		const load = await fetch(`${base}/api/load`, {
+			method: "POST",
+			headers: { "content-type": "application/json", cookie: cookieB },
+			body: JSON.stringify({ id: finalA.session.id }),
+		});
+		assert.equal(load.status, 403, "跨访客加载应被拒绝");
+	} catch (err) {
+		throw new Error(`${(err as Error).message}\n--- server logs ---\n${logs}`);
+	} finally {
+		sseA?.close();
+		sseB?.close();
+		if (child && child.exitCode === null) {
+			child.kill();
+			await sleep(300);
+			if (child.exitCode === null) child.kill("SIGKILL");
+		}
+		await rm(dir, { recursive: true, force: true });
+	}
+});
