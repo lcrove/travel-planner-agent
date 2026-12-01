@@ -269,7 +269,7 @@ npm run tokens -- sessions/<id>.json         # 按 agent 统计 token 消耗
 
 ## 参与贡献
 
-欢迎通过 Issue 或 Pull Request 反馈问题与建议。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告，不要公开提交 Issue。
+欢迎通过 Issue 或 Pull Request 反馈问题与建议；开发环境、测试命令和提交规范见 [CONTRIBUTING.md](CONTRIBUTING.md)。安全问题请按 [SECURITY.md](SECURITY.md) 私下报告，不要公开提交 Issue。
 
 ## 许可证
 
