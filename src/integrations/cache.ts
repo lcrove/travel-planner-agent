@@ -1,3 +1,5 @@
+import type { ToolResultCacheLike } from "./types.js";
+
 /**
  * 外部工具结果共享缓存 (进程内)。
  *
@@ -9,7 +11,7 @@
  *
  * 多实例部署时每个实例各有一份缓存; 需要跨实例共享时可在 E1 阶段替换为 Redis。
  */
-export class SharedToolCache {
+export class SharedToolCache implements ToolResultCacheLike {
 	hits = 0;
 	misses = 0;
 	private readonly entries = new Map<string, { value: unknown; expiresAt: number }>();

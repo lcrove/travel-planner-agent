@@ -1,6 +1,6 @@
 {
   "name": "travel-planner-agent",
-  "version": "0.2.2",
+  "version": "0.2.3",
   "description": "基于 pi-agent-core 与 LangGraph 的对话式旅行规划 multi-agent，支持 CLI 与 Web UI",
   "license": "MIT",
   "repository": {
