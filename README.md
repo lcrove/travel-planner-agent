@@ -28,6 +28,7 @@
 - **并发与排队**：全局最多 2 个规划同时运行，其余按 FIFO 排队；每个访客同时只能有 1 个规划，排队位置通过 SSE 实时显示，单次规划超过 10 分钟自动中止。
 - **配额与预算熔断**：每访客 / 每 IP 每日规划次数上限（默认 3 / 5 次），全局每日 token 与费用预算用完后停止接单并打告警日志；每次规划的模型、token 与估算费用写入 `output/usage/usage-<day>.jsonl`，`GET /api/usage` 可查当前用量；写接口按 IP 限流。
 - **访问门禁（过渡）**：设置 `WEB_AUTH_USER` / `WEB_AUTH_PASS` 后全站启用 HTTP Basic Auth，仅 `/api/health` 豁免；正式账号体系见公开发布计划阶段 D3。
+- **HTTP 安全加固**：统一发送 CSP（放行高德域名）、HSTS（仅 HTTPS）、`X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options`；写接口校验 Origin / `Sec-Fetch-Site`；500 响应只返回 `requestId`，详情写日志；外部链接仅允许 `http(s)`。Caddy 示例见 [`deploy/Caddyfile.example`](deploy/Caddyfile.example)。
 - **会话持久化**：自动保存、恢复与中断续跑。
 - **离线可跑**：mock 模式无需任何 API Key 即可跑通完整流程；固定随机种子可复现同一次规划。
 
@@ -121,6 +122,8 @@ docker compose run --rm travel-planner src/index.ts --mock   # 容器内跑 CLI
 - 反向代理后设置 `WEB_TRUST_PROXY=1`，并确认代理会覆盖而不是透传客户端传入的 `X-Forwarded-*`。
 - 在高德开放平台为「Web端(JS API)」Key 配置域名白名单。
 - `/_AMapService` 代理已限制为 GET、地图实际用到的路径、同源来源与每 IP 限流；高德控制台的配额与告警仍需单独配置。
+
+反向代理可直接参考 [`deploy/Caddyfile.example`](deploy/Caddyfile.example)：Caddy 自动申请 HTTPS；SSE 必须关闭缓冲（`flush_interval -1`）；读写超时 ≥ 10 分钟（与 `PLAN_TIMEOUT_MS` 对齐）。应用本身也会发送 CSP、HSTS（仅 HTTPS）、`X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options` 等安全头。
 
 ## 使用
 

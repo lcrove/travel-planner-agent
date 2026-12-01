@@ -226,6 +226,27 @@ test("两个访客并发规划: 快照/SSE/会话列表互不可见", { timeout:
 		assert.equal(overQuota.status, 429, "超过每日次数应返回 429");
 		assert.equal(overQuotaBody.code, "visitor_limit");
 
+		// CSRF: 跨站 Origin 的写请求被拒绝
+		const initC = await fetch(`${base}/api/snapshot`);
+		const cookieC = visitorCookie(initC);
+		const csrf = await fetch(`${base}/api/chat`, {
+			method: "POST",
+			headers: { "content-type": "application/json", cookie: cookieC, origin: "https://evil.example" },
+			body: JSON.stringify({ text: "跨站请求" }),
+		});
+		assert.equal(csrf.status, 403, "跨站 Origin 应被拒绝");
+
+		// 500 不泄露内部错误, 返回 requestId
+		const badJson = await fetch(`${base}/api/chat`, {
+			method: "POST",
+			headers: { "content-type": "application/json", cookie: cookieA },
+			body: "{",
+		});
+		const badBody = (await badJson.json()) as { error?: string; requestId?: string };
+		assert.equal(badJson.status, 500);
+		assert.equal(typeof badBody.requestId, "string");
+		assert.doesNotMatch(badBody.error ?? "", /JSON|Unexpected|SyntaxError/i, "错误信息不应包含内部细节");
+
 		// 用量台账: 两个规划各一行
 		const usageDir = join(dir, "output", "usage");
 		await waitFor(
