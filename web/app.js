@@ -47,6 +47,7 @@ const ui = {
 	trip: { request: {}, sections: {} },
 	running: false,
 	queued: 0, // 排队位置 (0 = 未排队)
+	interrupted: false, // 上次规划因服务重启中断
 	runStart: 0,
 	streaming: "",
 	agents: new Map(), // agent -> { status, task, start, end, tools: Map(id -> call) }
@@ -183,6 +184,8 @@ function renderMessages() {
 	const bubble = (role, inner, cls = "") =>
 		`<div class="msg ${role}"><div class="avatar">${role === "user" ? "我" : "🧭"}</div><div class="bubble md ${cls}">${inner}</div></div>`;
 	const html = list.map((m) => bubble(m.role, m.role === "user" ? esc(m.text) : md(m.text)));
+	if (ui.interrupted && !ui.running && !ui.queued)
+		html.unshift(`<div class="interrupt-notice">⚠️ 上次规划因服务重启中断，已完成的部分已保存。<button class="btn sm" type="button" data-resume="1">继续规划</button>或新建会话重新开始。</div>`);
 	if (ui.running && ui.streaming) html.push(bubble("assistant", md(ui.streaming), "streaming"));
 	if (!list.length && !ui.streaming)
 		html.push(`<div class="welcome"><div class="hero">🗺️</div><h3>想去哪里？</h3>
@@ -726,6 +729,7 @@ function applySnapshot(s) {
 	ui.trip = s.trip;
 	ui.running = s.running;
 	ui.queued = s.queue?.position ?? 0;
+	ui.interrupted = s.runtime?.status === "interrupted";
 	ui.versions = s.versions;
 	ui.streaming = "";
 	if (s.trip.request.destination) tmap.centerOn(s.trip.request.destination);
@@ -743,6 +747,8 @@ function onTravel(e) {
 			if (e.status === "running") {
 				ui.running = true;
 				ui.queued = 0;
+				ui.interrupted = false;
+				renderMessages();
 				ui.runStart = Date.now();
 				ui.runEnd = undefined;
 				ui.agents = new Map();
@@ -856,6 +862,12 @@ $("#chat-input").addEventListener("keydown", (ev) => {
 	if (ev.key === "Enter" && (ev.ctrlKey || ev.metaKey)) $("#chat-form").requestSubmit();
 });
 $("#messages").addEventListener("click", (ev) => {
+	const resume = ev.target.closest("[data-resume]");
+	if (resume) {
+		$("#chat-input").value = "继续";
+		$("#chat-form").requestSubmit();
+		return;
+	}
 	const b = ev.target.closest("[data-example]");
 	if (!b) return;
 	$("#chat-input").value = b.dataset.example;

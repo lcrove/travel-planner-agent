@@ -167,6 +167,8 @@ function snapshot(session: VisitorSession) {
 		model: `${model.provider}/${model.id}`,
 		mock,
 		running: orchestrator.running,
+		/** idle | running | completed | aborted | error | interrupted */
+		runtime: orchestrator.runtime,
 		trip: orchestrator.state.toJSON(),
 		transcript: transcript(orchestrator.agent.state.messages),
 		providers: registry.status,
@@ -602,7 +604,10 @@ server.listen(PORT, HOST, () => {
 });
 
 async function shutdown() {
-	await Promise.all([...manager.all()].map((s) => s.orchestrator.save().catch(() => {})));
+	const sessions = [...manager.all()];
+	// 先标记中断再保存, 重启后用户能明确知道上次规划没有正常结束
+	for (const session of sessions) session.orchestrator.markInterrupted();
+	await Promise.all(sessions.map((s) => s.orchestrator.save().catch(() => {})));
 	manager.disposeAll();
 	scheduler.dispose();
 	await registry.close().catch(() => {});

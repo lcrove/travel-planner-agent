@@ -6,7 +6,7 @@ import { bus as globalBus, TravelEventBus } from "./events.js";
 import { MemoryPoiCache, type PoiCache } from "./poi-cache.js";
 import { checkReadiness, detectUnstated, dropStatedDateAssumptions, extractOrigin, FIELD_LABELS, type RequestField } from "./requirements.js";
 import { RoutePlanner, type PlanStepResult } from "./route-planner.js";
-import { newSessionId, SESSION_VERSION, type SessionSnapshot, type SessionStore } from "./session.js";
+import { newSessionId, SESSION_VERSION, type RunState, type SessionSnapshot, type SessionStore } from "./session.js";
 import { runSubAgent, type SubAgentSpec } from "./sub-agent.js";
 import { defineTool } from "./tool.js";
 import { TripState, type SectionKey } from "./trip-state.js";
@@ -48,6 +48,8 @@ export class TravelOrchestrator {
 	private lastPlanResult?: PlanStepResult;
 	/** 最近一次 chat 消耗的 token / 费用 (编排者消息 + 子 agent 步骤) */
 	lastChatUsage: UsageTotals = emptyUsage();
+	/** 最近一次规划状态; 随会话保存, 重启后识别中断 */
+	runtime: RunState = { status: "idle" };
 
 	constructor(
 		private model: Model<any>,
@@ -143,18 +145,39 @@ export class TravelOrchestrator {
 		this.lastPlanResult = undefined;
 		this.lastChatUsage = emptyUsage();
 		const usageBefore = this.totalUsage();
+		const startedAt = Date.now();
+		this.runtime = { status: "running", startedAt };
 		this.eventBus.emitEvent({ type: "run_status", status: "running" });
+		let failure: Error | undefined;
 		try {
 			await this.agent.prompt(userInput);
 			this.appendCodeFinalIfDone();
+		} catch (err) {
+			failure = err instanceof Error ? err : new Error(String(err));
 		} finally {
-			await this.save().catch(() => {});
 			this.lastChatUsage = usageDelta(this.totalUsage(), usageBefore);
 		}
+
 		const err = this.agent.state.errorMessage;
 		const aborted = this.agent.state.messages.at(-1)?.role === "assistant" && (this.agent.state.messages.at(-1) as { stopReason?: string }).stopReason === "aborted";
-		this.eventBus.emitEvent({ type: "run_status", status: aborted ? "aborted" : err ? "error" : "idle", error: err });
+		const message = failure?.message ?? err;
+		// 先落盘最终状态, 避免正常结束后快照仍停在 running (重启时会被误判为中断)
+		this.runtime = {
+			status: aborted ? "aborted" : failure || err ? "error" : "completed",
+			startedAt,
+			endedAt: Date.now(),
+			error: message,
+		};
+		await this.save().catch(() => {});
+		this.eventBus.emitEvent({ type: "run_status", status: aborted ? "aborted" : err || failure ? "error" : "idle", error: message });
+		if (failure) throw failure;
 		if (err && !aborted) throw new Error(err);
+	}
+
+	/** 进程退出前调用: 正在运行的规划标记为 interrupted 并落盘 */
+	markInterrupted() {
+		if (this.runtime.status !== "running") return;
+		this.runtime = { ...this.runtime, status: "interrupted", endedAt: Date.now() };
 	}
 
 	// ---------------- 会话持久化 ----------------
@@ -176,6 +199,7 @@ export class TravelOrchestrator {
 			updatedAt: Date.now(),
 			model: { provider: this.model.provider, id: this.model.id },
 			ownerId: this.ownerId,
+			runtime: this.runtime,
 			messages: this.agent.state.messages,
 			trip: this.state.toJSON(),
 		};
@@ -197,6 +221,11 @@ export class TravelOrchestrator {
 		this.routePlanner.reset();
 		this.sessionId = snap.id;
 		this.createdAt = snap.createdAt;
+		// 快照里仍是 running 说明上次进程在规划中途退出
+		this.runtime =
+			snap.runtime?.status === "running"
+				? { ...snap.runtime, status: "interrupted", endedAt: Date.now() }
+				: snap.runtime ?? { status: "idle" };
 		this.state = TripState.fromJSON(snap.trip, this.eventBus);
 		this.agent.reset();
 		this.agent.state.messages = dropDanglingToolCalls(snap.messages);
@@ -208,6 +237,7 @@ export class TravelOrchestrator {
 		this.routePlanner.reset();
 		this.sessionId = newSessionId();
 		this.createdAt = Date.now();
+		this.runtime = { status: "idle" };
 		this.state = new TripState(this.eventBus);
 		this.agent.reset();
 	}

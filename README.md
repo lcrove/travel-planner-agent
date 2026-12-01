@@ -30,7 +30,7 @@
 - **访问门禁（过渡）**：设置 `WEB_AUTH_USER` / `WEB_AUTH_PASS` 后全站启用 HTTP Basic Auth，仅 `/api/health` 豁免；正式账号体系见公开发布计划阶段 D3。
 - **HTTP 安全加固**：统一发送 CSP（放行高德域名）、HSTS（仅 HTTPS）、`X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options`；写接口校验 Origin / `Sec-Fetch-Site`；500 响应只返回 `requestId`，详情写日志；外部链接仅允许 `http(s)`。Caddy 示例见 [`deploy/Caddyfile.example`](deploy/Caddyfile.example)。
 - **可观测性**：单行 JSON 日志（`requestId` / `visitorId` / `sessionId` / 脱敏 / IP 打码）、可选 Sentry（`SENTRY_DSN`）或错误 webhook（`ERROR_WEBHOOK_URL`）、`/api/health` 供外部探活告警。详见 [docs/deployment.md](docs/deployment.md)。
-- **会话持久化**：自动保存、恢复与中断续跑。
+- **会话持久化与重启恢复**：自动保存、恢复与中断续跑；进行中的规划在进程重启后会标记为「已中断」，已完成步骤不丢失，页面可一键继续。
 - **离线可跑**：mock 模式无需任何 API Key 即可跑通完整流程；固定随机种子可复现同一次规划。
 
 ## 效果
