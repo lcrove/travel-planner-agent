@@ -20,6 +20,8 @@
 
 - **数据保留**：新增 `src/core/retention.ts` 与 `npm run cleanup`，按 `DATA_RETENTION_DAYS`（默认 30 天）清理会话 JSON 与步骤转录，按 `USAGE_RETENTION_DAYS`（默认 90 天）清理用量台账；Web 服务启动后及每 `CLEANUP_INTERVAL_MS`（默认 6 小时）自动清理，排除正在使用/排队的会话。支持 `--dry-run`。
 - **备份**：新增 `deploy/backup.sh`，打包 `sessions/` 与 `output/`，默认保留 14 天；新增 [docs/deployment.md](docs/deployment.md) 说明保留期、cron 备份与恢复步骤。
+- **结构化日志**：新增 `src/web/logger.ts`，单行 JSON（`requestId` / `visitorId` / `sessionId` / 状态 / 耗时），自动脱敏 authorization/cookie/password/token/api_key 等字段，长文本截断，日志 IP 打码；`LOG_LEVEL` 与 `WEB_ACCESS_LOG` 可配置。错误统一走 `request_failed` / `plan_failed` / `amap_proxy_failed` 等事件。
+- **错误上报与告警**：可选 `SENTRY_DSN`（动态加载 `@sentry/node`，未安装自动跳过）或 `ERROR_WEBHOOK_URL`（POST 错误摘要，不含请求体/Cookie）；Docker 日志轮转（10MB × 3）；[docs/deployment.md](docs/deployment.md) 增加 UptimeRobot 探活 `/api/health` 与监控建议。
 
 ## [0.1.0] - 2026-12-02
 

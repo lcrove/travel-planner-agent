@@ -21,6 +21,12 @@ services:
       - ./output:/app/output
     restart: unless-stopped
     stop_grace_period: 60s
+    # 单行 JSON 日志; 限制单个容器日志占用, 避免长期运行撑满磁盘
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"
 
   # 离线演示: docker compose --profile mock up -d --build
   # 使用脚本化假模型, 不需要任何 API Key, 监听 http://127.0.0.1:5181
@@ -42,3 +48,8 @@ services:
       - ./output:/app/output
     restart: unless-stopped
     stop_grace_period: 60s
+    logging:
+      driver: json-file
+      options:
+        max-size: "10m"
+        max-file: "3"

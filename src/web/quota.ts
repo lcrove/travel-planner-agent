@@ -10,6 +10,7 @@
 import { appendFile, mkdir } from "node:fs/promises";
 import { resolve } from "node:path";
 import { estimateCostUsd, type UsageTotals } from "../core/usage.js";
+import { logger } from "./logger.js";
 
 export type QuotaReason = "visitor_limit" | "ip_limit" | "token_budget" | "cost_budget";
 
@@ -131,11 +132,11 @@ export class QuotaManager {
 
 		const tokenBudget = this.config.dailyTokenBudget;
 		if (tokenBudget > 0 && beforeTokens < tokenBudget && this.state.tokens >= tokenBudget) {
-			console.warn(`[ALERT] 每日 token 预算已用尽: ${this.state.tokens}/${tokenBudget}, 暂停接单`);
+			logger.warn("budget_exhausted", { kind: "token", used: this.state.tokens, budget: tokenBudget });
 		}
 		const costBudget = this.config.dailyCostBudget;
 		if (costBudget > 0 && beforeCost < costBudget && this.state.costUsd >= costBudget) {
-			console.warn(`[ALERT] 每日费用预算已用尽: $${this.state.costUsd.toFixed(4)}/$${costBudget}, 暂停接单`);
+			logger.warn("budget_exhausted", { kind: "cost", usedUsd: Number(this.state.costUsd.toFixed(4)), budgetUsd: costBudget });
 		}
 
 		const entry = {
@@ -154,7 +155,7 @@ export class QuotaManager {
 			await mkdir(this.ledgerDir, { recursive: true });
 			await appendFile(resolve(this.ledgerDir, `usage-${this.state.day}.jsonl`), `${JSON.stringify(entry)}\n`, "utf-8");
 		} catch (err) {
-			console.error("写入用量台账失败:", err);
+			logger.error("usage_ledger_write_failed", { error: err });
 		}
 	}
 
