@@ -1,8 +1,16 @@
 {
   "name": "travel-planner-agent",
   "version": "0.1.0",
-  "private": true,
-  "description": "基于 pi agent + LangGraph 的旅游规划 multi-agent 骨架",
+  "description": "基于 pi-agent-core 与 LangGraph 的对话式旅行规划 multi-agent，支持 CLI 与 Web UI",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/lcrove/travel-planner-agent.git"
+  },
+  "bugs": {
+    "url": "https://github.com/lcrove/travel-planner-agent/issues"
+  },
+  "homepage": "https://github.com/lcrove/travel-planner-agent#readme",
   "type": "module",
   "scripts": {
     "start": "tsx src/index.ts",
