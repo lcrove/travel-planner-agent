@@ -1,5 +1,8 @@
 # 旅游规划 Multi-Agent
 
+[![CI](https://github.com/lcrove/travel-planner-agent/actions/workflows/ci.yml/badge.svg)](https://github.com/lcrove/travel-planner-agent/actions/workflows/ci.yml)
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+
 > 对话式旅行规划助手：把“下周末去杭州玩三天”变成一份带交通、住宿、逐日时间线和预算的行程。
 
 旅游规划 Multi-Agent 是一个基于 [pi-agent-core](https://github.com/badlogic/pi-mono) 与 [LangGraph](https://github.com/langchain-ai/langgraphjs) 的旅行规划应用。总调度 agent 通过对话理解需求，交通、目的地、行程、预算、评审等专家协作检索真实数据并排出行程；支持 CLI 与 Web 界面，可接入飞猪、12306、高德地图等外部服务。
