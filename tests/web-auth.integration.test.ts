@@ -29,6 +29,7 @@ test("Basic Auth: /api/health 豁免, 其他接口与页面返回 401", { timeou
 				WEB_HOST: "127.0.0.1",
 				WEB_AUTH_USER: "tester",
 				WEB_AUTH_PASS: "p@ss:word",
+				FEEDBACK_URL: "https://feedback.example.com/form?id=travel",
 				WEB_ACCESS_LOG: "0",
 				LOG_LEVEL: "error",
 			},
@@ -76,6 +77,12 @@ test("Basic Auth: /api/health 豁免, 其他接口与页面返回 401", { timeou
 		assert.equal(ok.status, 200);
 		const snap = (await ok.json()) as { session: { id: string } };
 		assert.ok(snap.session.id);
+
+		// 反馈入口由服务端配置下发
+		const cfgRes = await fetch(`${base}/api/config`, { headers: { authorization: auth } });
+		assert.equal(cfgRes.status, 200);
+		const cfg = (await cfgRes.json()) as { feedbackUrl?: string };
+		assert.equal(cfg.feedbackUrl, "https://feedback.example.com/form?id=travel");
 	} catch (err) {
 		throw new Error(`${(err as Error).message}\n--- server logs ---\n${logs}`);
 	} finally {

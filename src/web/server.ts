@@ -73,6 +73,17 @@ const ALLOWED_ORIGINS = (process.env.WEB_ALLOWED_ORIGINS ?? "")
 	.split(",")
 	.map((s) => s.trim())
 	.filter(Boolean);
+/** 页面右上角反馈入口; 默认指向上游 Issue, 设为空字符串可隐藏 */
+const FEEDBACK_URL = (() => {
+	const raw = process.env.FEEDBACK_URL ?? "https://github.com/lcrove/travel-planner-agent/issues";
+	if (!raw.trim()) return null;
+	try {
+		const u = new URL(raw.trim());
+		return u.protocol === "http:" || u.protocol === "https:" ? u.href : null;
+	} catch {
+		return null;
+	}
+})();
 const VISITOR_COOKIE = "tp_visitor";
 const VISITOR_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const SECURITY_HEADERS: Record<string, string> = {
@@ -493,6 +504,7 @@ const server = createServer(async (req, res) => {
 					// 配置了安全密钥时走服务端代理 (推荐); 否则前端不设置安全配置 (仅适用于旧版 Key)
 					// 用请求的 Host 拼代理地址: 容器 / 反向代理 / 自定义端口下浏览器仍能访问
 					amapServiceHost: AMAP_SECURITY_KEY ? `${requestOrigin(req, `${HOST}:${PORT}`)}/_AMapService` : null,
+					feedbackUrl: FEEDBACK_URL,
 				});
 			case "GET /api/health": {
 				// 轻量健康检查 (容器 HEALTHCHECK 使用), 不含行程快照
