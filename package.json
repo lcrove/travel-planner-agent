@@ -1,6 +1,6 @@
 {
   "name": "travel-planner-agent",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "description": "基于 pi-agent-core 与 LangGraph 的对话式旅行规划 multi-agent，支持 CLI 与 Web UI",
   "license": "MIT",
   "repository": {
@@ -17,51 +17,63 @@
   "exports": {
     "./core": {
       "types": "./dist/core/index.d.ts",
-      "import": "./dist/core/index.js"
+      "import": "./dist/core/index.js",
+      "default": "./dist/core/index.js"
     },
     "./core/*.js": {
       "types": "./dist/core/*.d.ts",
-      "import": "./dist/core/*.js"
+      "import": "./dist/core/*.js",
+      "default": "./dist/core/*.js"
     },
     "./core/*": {
       "types": "./dist/core/*.d.ts",
-      "import": "./dist/core/*.js"
+      "import": "./dist/core/*.js",
+      "default": "./dist/core/*.js"
     },
     "./agents": {
       "types": "./dist/agents/index.d.ts",
-      "import": "./dist/agents/index.js"
+      "import": "./dist/agents/index.js",
+      "default": "./dist/agents/index.js"
     },
     "./config": {
       "types": "./dist/config.d.ts",
-      "import": "./dist/config.js"
+      "import": "./dist/config.js",
+      "default": "./dist/config.js"
     },
     "./integrations/*.js": {
       "types": "./dist/integrations/*.d.ts",
-      "import": "./dist/integrations/*.js"
+      "import": "./dist/integrations/*.js",
+      "default": "./dist/integrations/*.js"
     },
     "./integrations/*": {
       "types": "./dist/integrations/*.d.ts",
-      "import": "./dist/integrations/*.js"
+      "import": "./dist/integrations/*.js",
+      "default": "./dist/integrations/*.js"
     },
     "./tools/*.js": {
       "types": "./dist/tools/*.d.ts",
-      "import": "./dist/tools/*.js"
+      "import": "./dist/tools/*.js",
+      "default": "./dist/tools/*.js"
     },
     "./tools/*": {
       "types": "./dist/tools/*.d.ts",
-      "import": "./dist/tools/*.js"
+      "import": "./dist/tools/*.js",
+      "default": "./dist/tools/*.js"
     },
     "./prompts": {
       "types": "./dist/prompts/index.d.ts",
-      "import": "./dist/prompts/index.js"
+      "import": "./dist/prompts/index.js",
+      "default": "./dist/prompts/index.js"
     },
     "./mock/*.js": {
       "types": "./dist/mock/*.d.ts",
-      "import": "./dist/mock/*.js"
+      "import": "./dist/mock/*.js",
+      "default": "./dist/mock/*.js"
     },
     "./mock/*": {
       "types": "./dist/mock/*.d.ts",
-      "import": "./dist/mock/*.js"
+      "import": "./dist/mock/*.js",
+      "default": "./dist/mock/*.js"
     }
   },
   "files": [
