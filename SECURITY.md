@@ -44,6 +44,16 @@
 - 仅影响本地 mock 模式、不涉及真实数据或密钥的问题；
 - 自动化扫描器产生的、未经人工验证的低质量报告。
 
+## 依赖审计
+
+使用官方 registry 审计（npmmirror 不支持 audit 数据）：
+
+```bash
+npm run audit
+```
+
+当前已修复 1 个 critical 与 `basic-ftp` 高危链；剩余 5 个 high 来自本地 MCP 服务固定绑定的旧版 SDK / zod，暂无可兼容修复，可达性与复核时机见 [docs/dependency-audit.md](docs/dependency-audit.md)。新增或升级依赖后请重新执行审计。
+
 ## 密钥与敏感数据
 
 - `.env`、`sessions/`、`output/` 已被 `.gitignore` 排除，请勿提交。
