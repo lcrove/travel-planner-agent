@@ -37,6 +37,7 @@ const ui = {
 	snap: null,
 	trip: { request: {}, sections: {} },
 	running: false,
+	queued: 0, // 排队位置 (0 = 未排队)
 	runStart: 0,
 	streaming: "",
 	agents: new Map(), // agent -> { status, task, start, end, tools: Map(id -> call) }
@@ -149,12 +150,22 @@ function renderTop() {
 	$("#model").textContent = ui.snap ? `${ui.snap.model}${ui.snap.mock ? " · mock" : ""}` : "";
 	$("#model").title = $("#model").textContent;
 	const st = $("#run-status");
-	st.className = `status-pill ${!ui.connected ? "offline" : ui.running ? "running" : ""}`;
-	st.querySelector("span").textContent = !ui.connected ? "连接中断，重连中…" : ui.running ? `规划中 ${ui.runStart ? fmtSec(Date.now() - ui.runStart) : ""}` : "空闲";
-	$("#btn-abort").disabled = !ui.running;
-	$("#btn-send").disabled = ui.running;
-	$("#btn-new").disabled = ui.running;
-	$("#composer-hint").textContent = ui.running ? "专家们正在规划，可在右侧查看进度" : "多位专家 agent 会协作完成规划";
+	st.className = `status-pill ${!ui.connected ? "offline" : ui.running ? "running" : ui.queued ? "queued" : ""}`;
+	st.querySelector("span").textContent = !ui.connected
+		? "连接中断，重连中…"
+		: ui.running
+			? `规划中 ${ui.runStart ? fmtSec(Date.now() - ui.runStart) : ""}`
+			: ui.queued
+				? `排队中，第 ${ui.queued} 位`
+				: "空闲";
+	$("#btn-abort").disabled = !ui.running && !ui.queued;
+	$("#btn-send").disabled = ui.running || !!ui.queued;
+	$("#btn-new").disabled = ui.running || !!ui.queued;
+	$("#composer-hint").textContent = ui.running
+		? "专家们正在规划，可在右侧查看进度"
+		: ui.queued
+			? `前面还有 ${ui.queued - 1} 个规划，轮到后自动开始`
+			: "多位专家 agent 会协作完成规划";
 }
 
 // ---------------- 对话 ----------------
@@ -708,6 +719,7 @@ function applySnapshot(s) {
 	ui.snap = s;
 	ui.trip = s.trip;
 	ui.running = s.running;
+	ui.queued = s.queue?.position ?? 0;
 	ui.versions = s.versions;
 	ui.streaming = "";
 	if (s.trip.request.destination) tmap.centerOn(s.trip.request.destination);
@@ -717,9 +729,14 @@ function applySnapshot(s) {
 
 function onTravel(e) {
 	switch (e.type) {
+		case "queue":
+			ui.queued = e.position || 0;
+			renderTop();
+			break;
 		case "run_status":
 			if (e.status === "running") {
 				ui.running = true;
+				ui.queued = 0;
 				ui.runStart = Date.now();
 				ui.runEnd = undefined;
 				ui.agents = new Map();
@@ -818,7 +835,7 @@ function connect() {
 $("#chat-form").addEventListener("submit", async (ev) => {
 	ev.preventDefault();
 	const text = $("#chat-input").value.trim();
-	if (!text || ui.running) return;
+	if (!text || ui.running || ui.queued) return;
 	try {
 		ui.snap?.transcript.push({ role: "user", text });
 		renderMessages();

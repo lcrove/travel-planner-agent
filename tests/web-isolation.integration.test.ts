@@ -92,7 +92,16 @@ test("两个访客并发规划: 快照/SSE/会话列表互不可见", { timeout:
 	try {
 		child = spawn(process.execPath, [TSX, SERVER, "--mock"], {
 			cwd: dir,
-			env: { ...process.env, WEB_PORT: String(port), WEB_HOST: "127.0.0.1", WEB_TRUST_PROXY: "0", WEB_ALLOWED_ORIGINS: "" },
+			env: {
+				...process.env,
+				WEB_PORT: String(port),
+				WEB_HOST: "127.0.0.1",
+				WEB_TRUST_PROXY: "0",
+				WEB_ALLOWED_ORIGINS: "",
+				// 强制串行, 以便断言排队位置 (默认并发 2)
+				MAX_CONCURRENT_PLANS: "1",
+				PLAN_TIMEOUT_MS: "60000",
+			},
 			stdio: ["ignore", "pipe", "pipe"],
 		});
 		child.stdout?.on("data", (d) => (logs += String(d)));
@@ -127,16 +136,30 @@ test("两个访客并发规划: 快照/SSE/会话列表互不可见", { timeout:
 		sseA = streamA;
 		sseB = streamB;
 
-		// 并发规划
+		// 并发提交: 并发上限为 1, 应有一个立即开始、另一个排队第 1 位
 		const chat = async (cookie: string) => {
 			const res = await fetch(`${base}/api/chat`, {
 				method: "POST",
 				headers: { "content-type": "application/json", cookie },
 				body: JSON.stringify({ text: DEMO }),
 			});
-			assert.equal(res.status, 202, await res.text());
+			const data = (await res.json()) as { queued?: boolean; position?: number };
+			assert.equal(res.status, 202, JSON.stringify(data));
+			return data;
 		};
-		await Promise.all([chat(cookieA), chat(cookieB)]);
+		const [chatA, chatB] = await Promise.all([chat(cookieA), chat(cookieB)]);
+		assert.deepEqual(
+			[chatA.position ?? -1, chatB.position ?? -1].sort((a, b) => a - b),
+			[0, 1],
+			"应有一个立即开始, 另一个排队",
+		);
+		// 同一访客不能重复提交
+		const duplicate = await fetch(`${base}/api/chat`, {
+			method: "POST",
+			headers: { "content-type": "application/json", cookie: cookieA },
+			body: JSON.stringify({ text: "再来一次" }),
+		});
+		assert.equal(duplicate.status, 409, "运行/排队中的访客再次提交应返回 409");
 
 		const snapshot = async (cookie: string) => {
 			const res = await fetch(`${base}/api/snapshot`, { headers: { cookie } });
@@ -168,6 +191,7 @@ test("两个访客并发规划: 快照/SSE/会话列表互不可见", { timeout:
 		assert.deepEqual([...new Set(idsB)], [finalB.session.id], "B 的事件不能来自其他会话");
 		assert.ok(!idsB.includes(finalA.session.id), "B 不应收到 A 的事件");
 		assert.ok(!idsA.includes(finalB.session.id), "A 不应收到 B 的事件");
+		assert.match(streamA.text() + streamB.text(), /"type":"queue","position":1/, "排队位置应通过 SSE 推送");
 
 		// 会话列表隔离
 		const [listA, listB] = await Promise.all([
