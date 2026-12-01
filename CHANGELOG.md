@@ -27,6 +27,7 @@
 - **外部工具共享缓存**：新增 `src/integrations/cache.ts`，按「工具名 + 参数」缓存成功结果并在并发相同查询时去重（in-flight），结果深拷贝；`mcp.config.json` 新增 `cacheTtlMs`（高德 10 分钟、12306 1 分钟、飞猪 5 分钟），所有访客共享同一进程缓存。
 - **Provider 熔断**：新增 `src/integrations/circuit.ts`，连续 5 次上游类错误（5xx/429/超时/网络）后熔断 60 秒，冷却后单请求探测恢复；参数错误与主动中止不计入。熔断期间仍可返回未过期缓存，前端「外部服务」显示 `degraded`/「暂不可用」及原因。`mcp.config.json` 支持顶层与 provider 级 `circuitBreaker` 配置。
 - **容量文档**：`docs/deployment.md` 增加缓存 TTL、全局限流、熔断行为与高德免费配额降级说明；新增缓存/熔断/失败判定单元测试。
+- **可插拔 guard 后端**：`ToolRegistry` 支持注入 `ToolResultCacheLike`、限流工厂与异步熔断器；开源版保持进程内实现，私有落地项目可接 Redis 做跨 Worker 共享。新增后端注入单元测试。
 
 ### 质量兜底
 
