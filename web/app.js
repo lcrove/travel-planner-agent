@@ -2,6 +2,15 @@
 const $ = (s) => document.querySelector(s);
 const esc = (s) => window.escapeHtml(String(s ?? ""));
 const md = (s) => window.renderMarkdown(s);
+/** 只允许 http(s) 链接, 防止模型/外部数据注入 javascript: 等危险 scheme */
+const safeUrl = (u) => {
+	try {
+		const x = new URL(String(u ?? ""), location.origin);
+		return x.protocol === "http:" || x.protocol === "https:" ? x.href : "";
+	} catch {
+		return "";
+	}
+};
 
 const AGENT_NAMES = { orchestrator: "总调度", destination: "目的地与住宿研究员", transport: "交通规划师", itinerary: "行程规划师", review: "行程评审师", budget: "预算审计师", planner: "路线规划器", accommodation: "住宿研究员", "route-planner": "路线规划器" };
 const AGENT_ICONS = { orchestrator: "🧭", destination: "🏛️", transport: "🚄", itinerary: "🗓️", review: "🔍", budget: "💰", planner: "📍" };
@@ -122,7 +131,7 @@ const tip = $("#tooltip");
 document.addEventListener("mousemove", (ev) => {
 	const t = ev.target.closest?.("[data-tip]");
 	if (!t) return tip.classList.remove("show");
-	tip.innerHTML = t.dataset.tip;
+	tip.textContent = t.dataset.tip ?? "";
 	tip.classList.add("show");
 	const r = tip.getBoundingClientRect();
 	let x = ev.clientX + 14;
@@ -267,11 +276,11 @@ function renderDays() {
 	if (it) {
 		rows = it.items.map((x) => {
 			const added = addedSet.has(baseName(x.place));
-			return `<li class="tl k-${x.kind} ${x.kind === "transit" ? "transit" : ""} ${added ? "added" : ""}">
+			return `<li class="tl k-${esc(x.kind)} ${x.kind === "transit" ? "transit" : ""} ${added ? "added" : ""}">
 				<div class="time">${esc(x.start)}${x.end ? `<small>${esc(x.end)}</small>` : ""}</div>
 				<div class="node"></div>
 				<div class="body">
-					<div class="title">${x.kind !== "transit" ? `<span class="kind">${KIND_LABEL[x.kind] ?? x.kind}</span>` : "🚇"}<span class="name">${esc(x.place)}</span>${added ? '<span class="tag new">新增</span>' : ""}${x.costPerPerson ? `<span class="cost">${money(x.costPerPerson)}</span>` : ""}</div>
+					<div class="title">${x.kind !== "transit" ? `<span class="kind">${KIND_LABEL[x.kind] ?? esc(x.kind)}</span>` : "🚇"}<span class="name">${esc(x.place)}</span>${added ? '<span class="tag new">新增</span>' : ""}${x.costPerPerson ? `<span class="cost">${money(x.costPerPerson)}</span>` : ""}</div>
 					${x.kind !== "transit" && x.activity ? `<div class="act">${esc(x.activity)}</div>` : x.kind === "transit" && x.activity ? `<div class="via">${esc(x.activity)}</div>` : ""}
 					${x.transport && x.kind !== "transit" ? `<div class="via">↳ ${esc(x.transport)}</div>` : ""}
 				</div></li>`;
@@ -489,12 +498,12 @@ function ticketHtml(seg, label) {
 		<div class="end"><div class="t">${esc(hhmm(seg.departAt))}</div><div class="s" title="${esc(seg.from)}">${esc(seg.from)}</div></div>
 		<div class="mid"><div class="no">${MODE_ICON[seg.mode] ?? ""} ${esc(seg.number)}</div><div class="line"></div><div>${fmtMin(mins)}</div></div>
 		<div class="end r"><div class="t">${esc(hhmm(seg.arriveAt))}</div><div class="s" title="${esc(seg.to)}">${esc(seg.to)}</div></div>
-		<div class="foot"><span>${esc(String(seg.departAt).slice(0, 10))}</span>${seg.seatClass ? `<span>${esc(seg.seatClass)}</span>` : ""}${seg.availability ? `<span title="${esc(seg.availability)}">${esc(seg.availability.split(/[（(]/)[0])}</span>` : ""}<span class="price">${money(seg.pricePerPerson)}/人</span>${seg.bookingUrl ? `<a href="${esc(seg.bookingUrl)}" target="_blank" rel="noopener noreferrer">预订</a>` : ""}</div>
+		<div class="foot"><span>${esc(String(seg.departAt).slice(0, 10))}</span>${seg.seatClass ? `<span>${esc(seg.seatClass)}</span>` : ""}${seg.availability ? `<span title="${esc(seg.availability)}">${esc(seg.availability.split(/[（(]/)[0])}</span>` : ""}<span class="price">${money(seg.pricePerPerson)}/人</span>${safeUrl(seg.bookingUrl) ? `<a href="${esc(safeUrl(seg.bookingUrl))}" target="_blank" rel="noopener noreferrer">预订</a>` : ""}</div>
 	</div>`;
 }
 function hotelHtml(h, sub) {
 	return `<div class="hotel"><span class="ico">🏨</span><div style="min-width:0"><div class="name">${esc(h.name)}</div><div class="sub">${[h.type, h.address].filter(Boolean).map(esc).join(" · ")}${sub ? `<br/>${sub}` : ""}</div>
-		${h.bookingUrl ? `<a class="small" href="${esc(h.bookingUrl)}" target="_blank" rel="noopener noreferrer">去预订 ↗</a>` : ""}</div>
+		${safeUrl(h.bookingUrl) ? `<a class="small" href="${esc(safeUrl(h.bookingUrl))}" target="_blank" rel="noopener noreferrer">去预订 ↗</a>` : ""}</div>
 		<div class="price"><b>${money(h.pricePerNight)}</b><span>每间每晚</span></div></div>`;
 }
 function renderStay() {
@@ -536,7 +545,7 @@ function renderDestination() {
 	const PRIO = { must: "必去", recommended: "推荐", optional: "可选" };
 	const attrs = (d.attractions ?? [])
 		.map(
-			(a) => `<div class="attr"><div class="name">${esc(a.name)}<span class="prio ${a.priority}">${PRIO[a.priority] ?? a.priority}</span></div>
+			(a) => `<div class="attr"><div class="name">${esc(a.name)}<span class="prio ${esc(a.priority)}">${PRIO[a.priority] ?? esc(a.priority)}</span></div>
 			<div class="price">${a.ticketPrice ? money(a.ticketPrice) : '<span style="color:var(--good)">免费</span>'}</div>
 			<div class="facts">${a.category ? `<span>🏷️ ${esc(a.category)}</span>` : ""}<span>⏱️ 约 ${a.suggestedHours} 小时</span>${a.openHours ? `<span>🕘 ${esc(a.openHours)}</span>` : ""}${a.closedOn?.length ? `<span style="color:var(--bad)">闭馆 ${esc(a.closedOn.join("、"))}</span>` : ""}</div>
 			${a.reservation ? `<div class="note">🎫 ${esc(a.reservation)}</div>` : ""}</div>`,
@@ -580,10 +589,8 @@ function renderBudget() {
 		const sum = Math.max(rep.budget, segs.reduce((n, [, v]) => n + v, 0));
 		split = `<div class="split">${segs
 			.map(([k, v, c, d]) => {
-				const tipHtml = esc(
-					`<div class="tt-h">${k}</div><div class="tt-r">金额<b>${money(v, cur)}</b></div><div class="tt-r">占总预算<b>${((v / rep.budget) * 100).toFixed(1)}%</b></div><div style="color:#d6dae3;margin-top:2px">${d}</div>`,
-				);
-				return `<div class="seg" style="flex:${v / sum};background:${c}" data-tip="${tipHtml}"></div>`;
+				const tipText = `${k}\n金额: ${money(v, cur)}\n占总预算: ${((v / rep.budget) * 100).toFixed(1)}%\n${d}`;
+				return `<div class="seg" style="flex:${v / sum};background:${c}" data-tip="${esc(tipText)}"></div>`;
 			})
 			.join("")}</div>
 		<div class="split-legend">${segs.map(([k, v, c]) => `<span><i style="background:${c}"></i>${k} <b>${money(v, cur)}</b></span>`).join("")}</div>`;
@@ -607,10 +614,9 @@ function renderBudget() {
 		const scale = Math.max(disc, rep.allocatedTotal ?? 0, 1);
 		allocHtml = `<div class="bars">${alloc
 			.map((a) => {
-				const tipHtml = esc(
-					`<div class="tt-h">${a.category}</div><div class="tt-r">建议金额<b>${money(a.amount, cur)}</b></div>${travelers > 1 ? `<div class="tt-r">人均<b>${money(a.amount / travelers, cur)}</b></div>` : ""}<div class="tt-r">占可支配<b>${disc > 0 ? `${((a.amount / disc) * 100).toFixed(1)}%` : "—"}</b></div>`,
-				);
-				return `<div class="alloc" data-tip="${tipHtml}"><div class="bar-row"><span class="lab">${esc(a.category)}</span><div class="track"><div class="bar" style="width:${((a.amount / scale) * 100).toFixed(1)}%"></div></div><span class="val">${money(a.amount, cur)}</span></div>${a.note ? `<div class="alloc-note">${esc(a.note)}</div>` : ""}</div>`;
+				const share = disc > 0 ? `${((a.amount / disc) * 100).toFixed(1)}%` : "—";
+				const tipText = `${a.category}\n建议金额: ${money(a.amount, cur)}${travelers > 1 ? `\n人均: ${money(a.amount / travelers, cur)}` : ""}\n占可支配: ${share}`;
+				return `<div class="alloc" data-tip="${esc(tipText)}"><div class="bar-row"><span class="lab">${esc(a.category)}</span><div class="track"><div class="bar" style="width:${((a.amount / scale) * 100).toFixed(1)}%"></div></div><span class="val">${money(a.amount, cur)}</span></div>${a.note ? `<div class="alloc-note">${esc(a.note)}</div>` : ""}</div>`;
 			})
 			.join("")}</div>
 			<div class="alloc-foot"><span>分配合计 <b>${money(rep.allocatedTotal, cur)}</b></span>${hasBudget ? `<span>未分配 <b>${money(Math.max(0, disc - (rep.allocatedTotal ?? 0)), cur)}</b></span>` : ""}</div>`;
@@ -649,7 +655,7 @@ function renderReview() {
 		.slice()
 		.sort((a, b) => order[a.severity] - order[b.severity])
 		.map(
-			(x) => `<div class="finding ${x.severity}"><div class="head"><span class="sev ${x.severity}">${SEV[x.severity]}</span><span>${esc(x.issue)}</span>
+			(x) => `<div class="finding ${esc(x.severity)}"><div class="head"><span class="sev ${esc(x.severity)}">${SEV[x.severity] ?? esc(x.severity)}</span><span>${esc(x.issue)}</span>
 			<span class="where">${x.day ? `Day ${x.day}` : ""}${x.place ? ` · ${esc(x.place)}` : ""}</span></div><div class="sug">💡 ${esc(x.suggestion)}</div></div>`,
 		)
 		.join("");

@@ -73,6 +73,27 @@ const ALLOWED_ORIGINS = (process.env.WEB_ALLOWED_ORIGINS ?? "")
 	.filter(Boolean);
 const VISITOR_COOKIE = "tp_visitor";
 const VISITOR_ID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
+const SECURITY_HEADERS: Record<string, string> = {
+	"x-content-type-options": "nosniff",
+	"x-frame-options": "DENY",
+	"referrer-policy": "strict-origin-when-cross-origin",
+	"permissions-policy": "camera=(), microphone=(), geolocation=()",
+	"content-security-policy": [
+		"default-src 'self'",
+		// 高德 JS API 2.0: 脚本、样式、瓦片、worker
+		"script-src 'self' https://webapi.amap.com https://*.amap.com",
+		"style-src 'self' 'unsafe-inline' https://*.amap.com",
+		"img-src 'self' data: blob: https://*.amap.com https://*.autonavi.com",
+		"connect-src 'self' https://*.amap.com https://*.autonavi.com",
+		"font-src 'self' data:",
+		"worker-src 'self' blob:",
+		"frame-src 'none'",
+		"object-src 'none'",
+		"base-uri 'self'",
+		"form-action 'self'",
+		"frame-ancestors 'none'",
+	].join("; "),
+};
 const SESSION_IDLE_MS = positiveInt("WEB_SESSION_IDLE_MS", 30 * 60_000);
 const MAX_SESSIONS = positiveInt("WEB_MAX_SESSIONS", 100);
 const MAX_CONCURRENT_PLANS = positiveInt("MAX_CONCURRENT_PLANS", 2);
@@ -235,6 +256,22 @@ function isSecureRequest(req: IncomingMessage): boolean {
 	return (req.socket as { encrypted?: boolean }).encrypted === true;
 }
 
+/** 所有响应统一加安全头; HSTS 只在 HTTPS 下发送 (HTTP 下浏览器也会忽略) */
+function applySecurityHeaders(req: IncomingMessage, res: ServerResponse): void {
+	for (const [name, value] of Object.entries(SECURITY_HEADERS)) res.setHeader(name, value);
+	if (isSecureRequest(req)) res.setHeader("strict-transport-security", "max-age=31536000; includeSubDomains");
+}
+
+/** 写接口 CSRF 校验: 浏览器跨站请求必须拒绝; 无 Origin 的非浏览器客户端放行 */
+function writeOriginAllowed(req: IncomingMessage): boolean {
+	if (req.headers["sec-fetch-site"] === "cross-site") return false;
+	// 沙箱 iframe / 非 http(s) 页面会发送 Origin: null, 不能当作无 Origin 放行
+	if (req.headers.origin === "null") return false;
+	const origin = requestOriginHeader(req.headers);
+	if (!origin) return true;
+	return isOriginAllowed(origin, ALLOWED_ORIGINS);
+}
+
 /** 解析或下发访客 Cookie; 只接受服务端生成的 UUID, 防止外部任意指定访客 id */
 function ensureVisitor(req: IncomingMessage, res: ServerResponse): string {
 	const cookies = parseCookies(req.headers.cookie);
@@ -292,6 +329,8 @@ async function serveStatic(res: ServerResponse, urlPath: string) {
 const server = createServer(async (req, res) => {
 	const url = new URL(req.url ?? "/", `http://${HOST}`);
 	const route = `${req.method} ${url.pathname}`;
+	const requestId = randomUUID();
+	applySecurityHeaders(req, res);
 	try {
 		// 访问门禁: 仅健康检查豁免, 便于容器/负载均衡探活
 		if (AUTH_ENABLED && !(req.method === "GET" && url.pathname === "/api/health")) {
@@ -305,8 +344,9 @@ const server = createServer(async (req, res) => {
 		const needsVisitor = url.pathname === "/" || url.pathname.startsWith("/api/") || url.pathname.startsWith("/_AMapService/");
 		const visitorId = needsVisitor ? ensureVisitor(req, res) : "";
 
-		// 写接口按 IP 限流 (读接口不限制, SSE/轮询需要)
+		// 写接口: CSRF 来源校验 + 按 IP 限流 (读接口不限制, SSE/轮询需要)
 		if (req.method === "POST" && url.pathname.startsWith("/api/")) {
+			if (!writeOriginAllowed(req)) return json(res, 403, { error: "origin not allowed" });
 			const ip = clientIp(req, TRUST_PROXY);
 			if (!writeLimiter.allow(ip)) {
 				res.setHeader("retry-after", String(Math.max(1, Math.ceil(writeLimiter.retryAfterMs(ip) / 1000))));
@@ -422,7 +462,9 @@ const server = createServer(async (req, res) => {
 		if (req.method === "GET" && !url.pathname.startsWith("/api/")) return serveStatic(res, url.pathname);
 		json(res, 404, { error: "not found" });
 	} catch (err) {
-		json(res, 500, { error: (err as Error).message });
+		// 不向客户端泄露内部错误/堆栈, 只返回 requestId 供日志关联
+		console.error(`[${requestId}] ${req.method} ${url.pathname} 处理失败:`, err);
+		json(res, 500, { error: "服务器内部错误, 请稍后重试", requestId });
 	}
 });
 
@@ -475,7 +517,8 @@ async function proxyAmap(req: IncomingMessage, res: ServerResponse, url: URL) {
 		res.writeHead(upstream.status, headers);
 		res.end(Buffer.from(await upstream.arrayBuffer()));
 	} catch (err) {
-		json(res, 502, { error: `高德代理失败: ${(err as Error).message}` });
+		console.error("高德代理失败:", err);
+		json(res, 502, { error: "高德代理暂时不可用, 请稍后重试" });
 	}
 }
 

@@ -40,9 +40,17 @@ test("Basic Auth: /api/health 豁免, 其他接口与页面返回 401", { timeou
 			await sleep(200);
 		}
 
-		// 健康检查豁免
+		// 健康检查豁免, 且所有响应带安全头
 		const health = await fetch(`${base}/api/health`);
 		assert.equal(health.status, 200);
+		const csp = health.headers.get("content-security-policy") ?? "";
+		assert.match(csp, /default-src 'self'/);
+		assert.match(csp, /https:\/\/\*\.amap\.com/);
+		assert.match(csp, /frame-ancestors 'none'/);
+		assert.equal(health.headers.get("x-content-type-options"), "nosniff");
+		assert.equal(health.headers.get("x-frame-options"), "DENY");
+		assert.match(health.headers.get("referrer-policy") ?? "", /strict-origin-when-cross-origin/);
+		assert.match(health.headers.get("permissions-policy") ?? "", /camera=\(\)/);
 
 		// 无凭据: 接口与页面都要 401
 		for (const path of ["/api/snapshot", "/api/sessions", "/"]) {

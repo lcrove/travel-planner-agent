@@ -13,6 +13,8 @@
 - **配额与预算熔断**：新增 `QuotaManager`，默认每访客 3 次/天、每 IP 5 次/天，可配置全局每日 token / 费用预算；超限分别返回 429 / 503，预算用尽时打 `[ALERT]` 日志。每次规划结束后把 provider/model/tokens/估算费用写入 `output/usage/usage-<day>.jsonl`，新增 `GET /api/usage`。编排者与子 agent 的 usage（含失败步骤）统一由 `src/core/usage.ts` 汇总。所有 `POST /api/*` 增加每 IP 限流。
 - **配置**：`DAILY_PLANS_PER_VISITOR`、`DAILY_PLANS_PER_IP`、`DAILY_TOKEN_BUDGET`、`DAILY_COST_BUDGET`、`WEB_WRITE_RATE_LIMIT`、`WEB_WRITE_RATE_WINDOW_MS`、`LLM_PRICE_INPUT_PER_MTOK`、`LLM_PRICE_OUTPUT_PER_MTOK`。
 - **访问门禁（内测过渡）**：设置 `WEB_AUTH_USER` / `WEB_AUTH_PASS` 后全站启用 HTTP Basic Auth，使用 SHA-256 + `timingSafeEqual` 校验，仅 `GET /api/health` 豁免；只配置其中一个会拒绝启动。附门禁集成测试。正式账号体系留待阶段 D3。
+- **HTTP 安全加固**：统一发送 CSP（放行高德 JS/瓦片域名）、HSTS（仅 HTTPS）、`X-Content-Type-Options`、`Referrer-Policy`、`X-Frame-Options`、`Permissions-Policy`；`POST /api/*` 校验 Origin 与 `Sec-Fetch-Site`（拒绝跨站与 `Origin: null`）；500 响应改为通用提示 + `requestId`，详情只写日志；高德代理 502 不再回传内部错误。新增 `deploy/Caddyfile.example`（自动 HTTPS、SSE `flush_interval -1`、10 分钟超时）。
+- **前端 XSS 加固**：tooltip 改用 `textContent`，预算 tooltip 改为纯文本；预订链接统一经 `safeUrl` 只允许 `http(s)`；模型可控的 kind/priority/severity 在文本与 class 位置均转义。提示词新增“不可信输入/不泄露系统提示”安全边界。
 
 ## [0.1.0] - 2026-12-02
 

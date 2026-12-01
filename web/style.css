@@ -430,7 +430,7 @@ h3 { font-size: 14px; margin: 0; font-weight: 600; }
 	position: fixed; z-index: 50; pointer-events: none; opacity: 0; transition: opacity 0.1s; max-width: 280px;
 	background: var(--ink); color: #fff; border-radius: 10px; padding: 8px 10px; font-size: 12px; line-height: 1.6; box-shadow: 0 6px 20px rgba(0, 0, 0, 0.2);
 }
-.tooltip.show { opacity: 1; }
+.tooltip.show { opacity: 1; white-space: pre-line; }
 .tooltip .tt-h { font-weight: 600; margin-bottom: 2px; }
 .tooltip .tt-r { display: flex; justify-content: space-between; gap: 14px; color: #d6dae3; }
 .tooltip .tt-r b { color: #fff; font-weight: 500; font-variant-numeric: tabular-nums; }

@@ -1,0 +1,35 @@
+# Caddy 反向代理示例 (自动 HTTPS)
+# 用法:
+#   1. 把 travel.example.com 换成你的域名, 并确保 DNS 已指向本机
+#   2. 应用侧设置: WEB_HOST=127.0.0.1, WEB_TRUST_PROXY=1
+#      WEB_ALLOWED_ORIGINS=https://travel.example.com
+#      WEB_AUTH_USER / WEB_AUTH_PASS (内测访问门禁)
+#   3. caddy run --config Caddyfile
+
+travel.example.com {
+	encode zstd gzip
+
+	reverse_proxy 127.0.0.1:5180 {
+		# SSE 必须关闭缓冲, 否则规划事件会攒到最后才到浏览器
+		flush_interval -1
+		transport http {
+			# 单次规划最长 10 分钟, 读写超时不能短于它
+			read_timeout 10m
+			write_timeout 10m
+			dial_timeout 10s
+		}
+	}
+
+	header {
+		Strict-Transport-Security "max-age=31536000; includeSubDomains"
+		X-Content-Type-Options "nosniff"
+		Referrer-Policy "strict-origin-when-cross-origin"
+		X-Frame-Options "DENY"
+		-Server
+	}
+
+	log {
+		output file /var/log/caddy/travel-planner.log
+		format json
+	}
+}
