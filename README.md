@@ -292,7 +292,6 @@ npm run pack:core    # 输出可安装的 travel-planner-agent-<version>.tgz
 ## 文档
 
 - [docs/architecture.md](docs/architecture.md) — 架构、外部能力、运行限制与实现细节
-- [docs/optimization-log.md](docs/optimization-log.md) — 性能优化记录
 - [docs/evaluation.md](docs/evaluation.md) — 行程质量评测方法
 - [docs/competitive-analysis.md](docs/competitive-analysis.md) — 同类项目对比
 - [docs/dependency-audit.md](docs/dependency-audit.md) — 依赖审计与剩余风险
