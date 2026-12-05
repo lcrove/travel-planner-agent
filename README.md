@@ -40,7 +40,7 @@
 | 流水线 | 耗时 | 景点数 |
 |---|---:|---:|
 | `batch`（默认） | 62–69s | 8–10 |
-| `step`（balanced） | 约 510s | 9 |
+| `step`（balanced） | 约 323s | 9 |
 
 耗时随模型、网络与外部服务状态波动。同一 3 天查询的 token 消耗约 **50–63k（均值约 57k）**，相比初版约 110k 降低约 48%，明细可用 `npm run tokens` 查看；优化过程见 [docs/optimization-log.md](docs/optimization-log.md)。
 
@@ -225,8 +225,8 @@ npm run web:mock  # 离线演示
 
 | 档位 | 目的地查询预算 | 每天站点上限 | 参考耗时 |
 |---|---:|---:|---|
-| `fast` | 5 | 4 | 约 396s / 4 景点 |
-| `balanced` | 7 | 5 | 约 510s / 9 景点 |
+| `fast` | 5 | 4 | 约 206s / 4 景点 |
+| `balanced` | 7 | 5 | 约 323s / 9 景点 |
 | `quality` | 9 | 6 | 更慢 |
 
 > 上表耗时是 `step` 模式数据；`batch` 模式整体快约 80%。
